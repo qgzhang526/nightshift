@@ -1,0 +1,473 @@
+#!/bin/bash
+# nightshift-daemon - Continuous autonomous development loop
+# Usage: nightshift-daemon <project-dir> [--mode active|idle] [--budget Nm]
+# Environment: Linux Ubuntu 24.04
+#
+# This script is invoked by the 'nightshift' CLI (daemon start).
+# It runs opencode in a loop: each iteration does one task, then exits.
+# Between iterations, the daemon checks for CLI commands and manages state.
+
+set -euo pipefail
+
+PROJECT_DIR="${1:-}"
+if [ -z "$PROJECT_DIR" ]; then
+    echo "Usage: nightshift-daemon <project-dir> [--mode active|idle] [--budget Nm]"
+    exit 1
+fi
+
+PROJECT_DIR="$(readlink -f "$PROJECT_DIR")"
+NIGHTSHIFT_FRAMEWORK="$(dirname "$(readlink -f "$0")")"
+DAEMON_ID="ns-daemon-$(date +%Y%m%d-%H%M%S)"
+DAEMON_BRANCH="ns-daemon-$(date +%Y%m%d-%H%M%S)"
+START_TIME=$(date +%s)
+
+# ---- Parse options ----
+DAEMON_MODE="active"
+TIME_BUDGET_MINUTES=""
+while [ $# -gt 1 ]; do
+    case "$2" in
+        --mode) DAEMON_MODE="$3"; shift 2 ;;
+        --budget) TIME_BUDGET_MINUTES="${3%m}"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+
+# ---- Logging ----
+DAEMON_LOG="$PROJECT_DIR/.nightshift/daemon.log"
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$DAEMON_LOG"
+}
+
+# ---- Config loading ----
+load_config() {
+    if [ -f "$PROJECT_DIR/.nightshift/config" ]; then
+        QUALITY_INTERVAL=$(grep -E '^QUALITY_INTERVAL=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^QUALITY_INTERVAL=//' | tr -d '"' || echo "5")
+        MAX_PARALLEL_SUBAGENTS=$(grep -E '^MAX_PARALLEL_SUBAGENTS=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^MAX_PARALLEL_SUBAGENTS=//' | tr -d '"' || echo "1")
+    else
+        QUALITY_INTERVAL=5
+        MAX_PARALLEL_SUBAGENTS=1
+    fi
+}
+
+# ---- Status file ----
+STATUS_FILE="$PROJECT_DIR/.nightshift/status.json"
+
+write_status() {
+    local state="$1"
+    local task_name="${2:-}"
+    local task_step="${3:-}"
+    local tasks_completed="${4:-0}"
+    local tasks_total="${5:-0}"
+    local tasks_since_quality="${6:-0}"
+    local errors="${7:-0}"
+    local elapsed=$(( ($(date +%s) - START_TIME) / 60 ))
+
+    local json="{\"project\":\"$(basename "$PROJECT_DIR")\",\"state\":\"$state\",\"daemon_pid\":$$,\"mode\":\"$DAEMON_MODE\",\"time_budget_minutes\":${TIME_BUDGET_MINUTES:-null},"
+    if [ -n "$task_name" ]; then
+        json="${json}\"current_task\":{\"name\":\"$task_name\",\"step\":\"$task_step\"},"
+    else
+        json="${json}\"current_task\":null,"
+    fi
+    json="${json}\"session\":{\"id\":\"$DAEMON_ID\",\"branch\":\"$DAEMON_BRANCH\",\"started\":\"$(date -u -d @$START_TIME +%FT%TZ 2>/dev/null || date -u +%FT%TZ)\",\"elapsed_minutes\":$elapsed},"
+    json="${json}\"progress\":{\"tasks_completed\":$tasks_completed,\"tasks_total\":$tasks_total,\"tasks_since_last_quality\":$tasks_since_quality,\"quality_checks_passed\":0,\"errors\":$errors},"
+    json="${json}\"sub_agents_active\":0,\"last_error\":null,\"last_updated\":\"$(date -u +%FT%TZ)\"}"
+
+    echo "$json" > "$STATUS_FILE"
+}
+
+# ---- Pre-flight checks ----
+run_preflight() {
+    if ! command -v opencode &>/dev/null; then
+        log "FATAL: opencode not found in PATH."
+        exit 1
+    fi
+    if ! command -v git &>/dev/null; then
+        log "FATAL: git not found in PATH."
+        exit 1
+    fi
+
+    if [ ! -d "$PROJECT_DIR" ]; then
+        log "Project directory does not exist. Running init-project.sh..."
+        bash "$NIGHTSHIFT_FRAMEWORK/init-project.sh" "$PROJECT_DIR"
+    fi
+
+    mkdir -p "$PROJECT_DIR/.nightshift/prompts"
+    cp "$NIGHTSHIFT_FRAMEWORK/prompts/main-session.md" "$PROJECT_DIR/.nightshift/prompts/main-session.md" 2>/dev/null || true
+    cp "$NIGHTSHIFT_FRAMEWORK/prompts/code-review-agent.md" "$PROJECT_DIR/.nightshift/prompts/code-review-agent.md" 2>/dev/null || true
+
+    mkdir -p "$PROJECT_DIR/.nightshift/commands"
+    mkdir -p "$PROJECT_DIR/.nightshift/commands/processed"
+    mkdir -p "$PROJECT_DIR/.nightshift/decisions"
+    mkdir -p "$PROJECT_DIR/reports"
+}
+
+# ---- Lock management (uses same session.lock as cron) ----
+LOCK_FILE="$PROJECT_DIR/.nightshift/session.lock"
+DAEMON_LOCK_FILE="$PROJECT_DIR/.nightshift/daemon.lock"
+LOCK_FD=200
+
+acquire_lock() {
+    if [ -f "$LOCK_FILE" ]; then
+        LOCK_MTIME=$(stat -c %Y "$LOCK_FILE" 2>/dev/null || stat -f %m "$LOCK_FILE" 2>/dev/null || echo "")
+        if [ -n "$LOCK_MTIME" ]; then
+            LOCK_AGE=$(( ($(date +%s) - "$LOCK_MTIME") / 60 ))
+            if [ "$LOCK_AGE" -gt 600 ]; then
+                log "WARNING: Stale lock (age: ${LOCK_AGE}min). Removing."
+                rm -f "$LOCK_FILE"
+            fi
+        fi
+    fi
+
+    eval "exec ${LOCK_FD}>\"$LOCK_FILE\"" 2>/dev/null || {
+        log "FATAL: Cannot create lock file at $LOCK_FILE"
+        exit 1
+    }
+
+    if ! flock -n "$LOCK_FD"; then
+        log "SKIP: Another session is running (lock held)."
+        exit 2
+    fi
+
+    echo "DAEMON_PID=$$ STARTED=$(date '+%Y-%m-%d %H:%M:%S')" >&${LOCK_FD}
+    echo "$$" > "$DAEMON_LOCK_FILE"
+
+    trap 'flock -u '"$LOCK_FD"' 2>/dev/null; rm -f "$LOCK_FILE" "$DAEMON_LOCK_FILE"' EXIT
+}
+
+# ---- Crash recovery ----
+crash_recovery() {
+    if [ ! -d "$PROJECT_DIR/.git" ]; then
+        return
+    fi
+    (
+        cd "$PROJECT_DIR"
+        UNCOMMITTED=$(git status --porcelain 2>/dev/null || true)
+        if [ -n "$UNCOMMITTED" ]; then
+            log "WARNING: Uncommitted changes. Stashing."
+            STASH_MSG="nightshift-daemon-recovery-$(date +%Y%m%d-%H%M%S)"
+            git stash push -m "$STASH_MSG" 2>/dev/null || true
+            log "Stashed: $STASH_MSG"
+        fi
+    )
+}
+
+# ---- Create session branch ----
+create_session_branch() {
+    if [ ! -d "$PROJECT_DIR/.git" ]; then
+        return
+    fi
+    (
+        cd "$PROJECT_DIR"
+        if [ -f "$STATUS_FILE" ]; then
+            PREV_STATE=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$STATUS_FILE" 2>/dev/null || echo "running")
+            if [ "$PREV_STATE" = "paused" ]; then
+                DAEMON_STATE="paused"
+                log "Resuming daemon in PAUSED state (from previous run). Send 'resume' to continue."
+                write_status "paused"
+                return
+            fi
+        fi
+        DAEMON_STATE="running"
+        git checkout -b "$DAEMON_BRANCH" 2>/dev/null || true
+        log "Session branch: $DAEMON_BRANCH"
+    )
+}
+
+# ---- Command processing ----
+process_commands() {
+    local cmd_dir="$PROJECT_DIR/.nightshift/commands"
+    local processed_dir="$PROJECT_DIR/.nightshift/commands/processed"
+
+    local files
+    files=$(ls -1t "$cmd_dir"/cmd-*.json 2>/dev/null || true)
+    if [ -z "$files" ]; then
+        return
+    fi
+
+    for f in $files; do
+        [ -f "$f" ] || continue
+        local cmd
+        cmd=$(grep -oP '"command"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "")
+        log "Processing command: $cmd ($(basename "$f"))"
+
+        case "$cmd" in
+            stop)
+                DAEMON_STATE="stopping"
+                log "Received STOP. Will finish current task then exit."
+                ;;
+            pause)
+                DAEMON_STATE="paused"
+                log "Paused. Send 'resume' to continue."
+                write_status "paused" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+                ;;
+            resume)
+                if [ "$DAEMON_STATE" = "paused" ]; then
+                    DAEMON_STATE="running"
+                    log "Resumed."
+                    write_status "running" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+                fi
+                ;;
+            adjust)
+                local msg
+                msg=$(grep -oP '"message"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "")
+                if [ -n "$msg" ]; then
+                    local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
+                    if [ -f "$PROJECT_DIR/NIGHTSHIFT.md" ]; then
+                        local phase_line
+                        phase_line=$(grep -n '当前阶段' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
+                        if [ -n "$phase_line" ]; then
+                            phase_line=$((phase_line + 2))
+                            sed -i "${phase_line}i$adjust_line" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        else
+                            echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        fi
+                    fi
+                    log "Adjust command appended to NIGHTSHIFT.md: $msg"
+                fi
+                ;;
+        esac
+
+        mkdir -p "$processed_dir"
+        mv "$f" "$processed_dir/" 2>/dev/null || true
+    done
+}
+
+# ---- OpenCode invocation ----
+call_opencode() {
+    local quality_due="${1:-false}"
+    local prompt_text
+    prompt_text=$(cat "$NIGHTSHIFT_FRAMEWORK/prompts/main-session.md")
+
+    local full_prompt
+    full_prompt=$(cat <<PROMPT
+$prompt_text
+
+## DAEMON MODE ACTIVE
+
+You are running in daemon mode (continuous loop). The daemon invokes you repeatedly — each call is one step of work. After completing your step, exit. The daemon will call you again.
+
+**Mode:** $DAEMON_MODE
+**Quality check due:** $quality_due
+**Session branch:** $DAEMON_BRANCH
+**Session ID:** $DAEMON_ID
+**Max parallel sub-agents:** $MAX_PARALLEL_SUBAGENTS
+**Time budget:** ${TIME_BUDGET_MINUTES:-none} minutes
+**Remaining:** ${TIME_BUDGET_REMAINING:-none} minutes
+
+## PHASE-SPECIFIC INSTRUCTIONS
+
+When running in DAEMON MODE:
+- You will be called repeatedly. Each call, do ONE thing and exit.
+- Read NIGHTSHIFT.md first to understand current state and pending tasks.
+- ONE task per call. ONE commit per task. Then exit.
+- If quality_due=true: run full tests + build + lint + code review, exit.
+- If no pending tasks AND mode=active: decompose goals, write to 待办清单, record decisions, exit.
+- If no pending tasks AND mode=idle: mark phase complete, exit.
+- Commit format (MANDATORY):
+  <type>: <concise summary>
+  - Decision: <what choice and why>
+  - Files: <files created/modified>
+  - Next: <what should happen next>
+- Git log: git log $DAEMON_BRANCH~1..HEAD --oneline (max 50)
+- Check git diff specs/ for human changes before executing tasks.
+- Update NIGHTSHIFT.md "上次中断点" before each task, clear after commit.
+- Write decisions to .nightshift/decisions/dec-<timestamp>.json (record, don't wait).
+- Task granularity: one endpoint/function/bugfix per call.
+- Max $MAX_PARALLEL_SUBAGENTS sub-agent(s), serial.
+- Read .nightshift/commands/ for new commands from human; move processed to commands/processed/.
+PROMPT
+)
+
+    log "Calling opencode..."
+
+    set +e
+    opencode run "$full_prompt" --dir "$PROJECT_DIR" 2>&1 | tee -a "$DAEMON_LOG"
+    local exit_code=${PIPESTATUS[0]}
+    set -e
+
+    return $exit_code
+}
+
+# ---- Merge and cleanup on stop ----
+do_cleanup() {
+    log "Cleaning up daemon session..."
+
+    if [ ! -d "$PROJECT_DIR/.git" ]; then
+        return
+    fi
+
+    (
+        cd "$PROJECT_DIR"
+
+        UNCOMMITTED=$(git status --porcelain 2>/dev/null || true)
+        if [ -n "$UNCOMMITTED" ]; then
+            STASH_MSG="nightshift-daemon-uncommitted-${DAEMON_ID}"
+            git stash push -m "$STASH_MSG" 2>/dev/null || true
+            log "Uncommitted changes stashed: $STASH_MSG"
+        fi
+
+        DEFAULT_BRANCH=""
+        for candidate in main master develop trunk; do
+            if git show-ref --verify --quiet "refs/heads/${candidate}" 2>/dev/null; then
+                DEFAULT_BRANCH="$candidate"
+                break
+            fi
+        done
+
+        if [ -n "$DEFAULT_BRANCH" ] && git show-ref --verify --quiet "refs/heads/${DAEMON_BRANCH}" 2>/dev/null; then
+            log "Merging $DAEMON_BRANCH to $DEFAULT_BRANCH..."
+            git checkout "$DEFAULT_BRANCH" 2>/dev/null || true
+            if git merge --no-ff "$DAEMON_BRANCH" -m "nightshift-daemon: merge session $DAEMON_ID" 2>/dev/null; then
+                log "Merge successful."
+                MERGE_TAG="ns-daemon-$(date +%Y%m%d-%H%M%S)"
+                git tag "$MERGE_TAG" 2>/dev/null && log "Tagged: $MERGE_TAG"
+                git branch -d "$DAEMON_BRANCH" 2>/dev/null || true
+                git push origin "$DEFAULT_BRANCH" 2>/dev/null || log "WARNING: git push failed"
+                git push origin --tags 2>/dev/null || true
+            else
+                log "WARNING: Merge conflict. Branch $DAEMON_BRANCH preserved."
+                git merge --abort 2>/dev/null || true
+            fi
+        fi
+
+        REPORT_FILE="$PROJECT_DIR/reports/${DAEMON_ID}.md"
+        COMMIT_COUNT=$(git rev-list --count "${DAEMON_BRANCH}~1..${DAEMON_BRANCH}" 2>/dev/null || echo "0")
+        DEC_COUNT=$(ls -1 "$PROJECT_DIR/.nightshift/decisions/" 2>/dev/null | wc -l || echo "0")
+        ELAPSED_FINAL=$(( ($(date +%s) - START_TIME) / 60 ))
+        cat > "$REPORT_FILE" <<REPORTEOF
+# Daemon Session Report: $DAEMON_ID
+
+**Session:** $DAEMON_ID
+**Branch:** $DAEMON_BRANCH
+**Started:** $(date -u -d @$START_TIME +%FT%TZ 2>/dev/null || echo "unknown")
+**Ended:** $(date -u +%FT%TZ)
+**Duration:** ${ELAPSED_FINAL} minutes
+**Mode:** $DAEMON_MODE
+
+## Summary
+- Tasks completed: $TASKS_COMPLETED
+- Commits: $COMMIT_COUNT
+- Decisions logged: $DEC_COUNT
+- Errors: $ERRORS
+- Quality checks: $(( TASKS_COMPLETED / QUALITY_INTERVAL ))
+
+## Final State
+$(cat "$STATUS_FILE" 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "Status file unavailable")
+
+## Recent Decisions
+$(ls -1t "$PROJECT_DIR/.nightshift/decisions/" 2>/dev/null | head -5 | while read -r f; do
+    echo "- $(basename "$f"): $(grep -oP '"summary"\s*:\s*"\K[^"]+' "$PROJECT_DIR/.nightshift/decisions/$f" 2>/dev/null || echo "?")"
+done)
+REPORTEOF
+        log "Report generated: $REPORT_FILE"
+    )
+}
+
+# ---- Quality check flag ----
+needs_quality_check() {
+    if [ "${TASKS_SINCE_QUALITY:-0}" -ge "$QUALITY_INTERVAL" ]; then
+        return 0
+    fi
+    return 1
+}
+
+# ==================== MAIN ====================
+
+log "=== Nightshift Daemon starting ($DAEMON_ID) ==="
+log "Project: $PROJECT_DIR"
+log "Mode: $DAEMON_MODE"
+log "Time budget: ${TIME_BUDGET_MINUTES:-none}"
+
+run_preflight
+load_config
+acquire_lock
+crash_recovery
+create_session_branch
+
+TASKS_COMPLETED=0
+TASKS_TOTAL=0
+TASKS_SINCE_QUALITY=0
+ERRORS=0
+DAEMON_STATE="${DAEMON_STATE:-running}"
+
+write_status "$DAEMON_STATE" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+
+# ---- Main Loop ----
+while true; do
+    process_commands
+
+    case "$DAEMON_STATE" in
+        stopped)
+            log "Daemon stopped."
+            break
+            ;;
+        stopping)
+            log "Stopping after current task completes..."
+            do_cleanup
+            write_status "idle"
+            log "=== Daemon stopped ($DAEMON_ID) ==="
+            exit 0
+            ;;
+        paused)
+            sleep 30
+            continue
+            ;;
+        idle)
+            sleep 60
+            continue
+            ;;
+    esac
+
+    if [ -n "$TIME_BUDGET_MINUTES" ]; then
+        ELAPSED=$(( ($(date +%s) - START_TIME) / 60 ))
+        TIME_BUDGET_REMAINING=$(( TIME_BUDGET_MINUTES - ELAPSED ))
+        if [ "${TIME_BUDGET_REMAINING:-0}" -le 0 ]; then
+            log "Time budget exhausted. Stopping."
+            DAEMON_STATE="stopping"
+            continue
+        fi
+    else
+        TIME_BUDGET_REMAINING=""
+    fi
+
+    QUALITY_DUE="false"
+    if needs_quality_check; then
+        QUALITY_DUE="true"
+        log "Quality check triggered (${TASKS_SINCE_QUALITY} tasks since last check, interval=$QUALITY_INTERVAL)"
+    fi
+
+    log "--- Invoking opencode (quality=$QUALITY_DUE) ---"
+    call_opencode "$QUALITY_DUE" || {
+        log "ERROR: opencode exited with non-zero code. Retrying once..."
+        sleep 5
+        call_opencode "$QUALITY_DUE" || {
+            ERRORS=$((ERRORS + 1))
+            log "ERROR: Retry failed. Recording error and continuing."
+            DEC_FILE="$PROJECT_DIR/.nightshift/decisions/dec-$(date +%Y%m%d%H%M%S).json"
+            cat > "$DEC_FILE" <<DECEOF
+{"id":"dec-$(date +%Y%m%d%H%M%S)","type":"error","summary":"opencode 调用连续两次失败","detail":"Daemon PID=$$, iteration with quality=$QUALITY_DUE","timestamp":"$(date -u +%FT%TZ)"}
+DECEOF
+        }
+    }
+
+    if [ "$QUALITY_DUE" = "true" ]; then
+        TASKS_SINCE_QUALITY=0
+    else
+        TASKS_SINCE_QUALITY=$((TASKS_SINCE_QUALITY + 1))
+        TASKS_COMPLETED=$((TASKS_COMPLETED + 1))
+    fi
+
+    write_status "$DAEMON_STATE" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+
+    if [ "$DAEMON_MODE" = "idle" ]; then
+        if grep -q '当前阶段.*完成' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null; then
+            DAEMON_STATE="idle"
+            log "Phase complete (idle mode). Waiting for human input."
+            write_status "idle" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+        fi
+    fi
+
+done
+
+log "=== Daemon loop exited ($DAEMON_ID) ==="
+exit 0
