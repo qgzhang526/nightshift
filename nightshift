@@ -1,0 +1,211 @@
+#!/bin/bash
+# nightshift - CLI control tool for Nightshift daemon mode
+# Usage: nightshift <command> <project-dir> [args...]
+# Environment: Linux
+
+set -euo pipefail
+
+NIGHTSHIFT_FRAMEWORK="$(dirname "$(readlink -f "$0")")"
+
+usage() {
+    cat <<EOF
+Usage: nightshift <command> <project-dir> [args...]
+
+Commands:
+  daemon start <dir> [--mode active|idle] [--budget Nm]
+                    Start daemon (continuous mode)
+  daemon stop <dir>   Graceful stop after current task
+  daemon pause <dir>  Pause after current task
+  daemon resume <dir> Resume from pause
+
+  adjust <dir> <msg>  Send guidance to agent
+
+  status <dir>        Show current daemon status
+  decisions <dir>     List agent decision log
+  decisions <dir> --last N   Show last N decisions
+
+Examples:
+  nightshift daemon start /data/projects/my-app
+  nightshift daemon start /data/projects/my-app --mode idle --budget 480m
+  nightshift adjust /data/projects/my-app "优先做日志模块"
+  nightshift status /data/projects/my-app --watch
+EOF
+    exit 0
+}
+
+[ $# -lt 2 ] && usage
+
+COMMAND="$1"
+PROJECT_DIR="$2"
+shift 2
+
+write_command() {
+    local cmd="$1"
+    local timestamp
+    timestamp="$(date -u +%FT%TZ)"
+    local cmdfile="$PROJECT_DIR/.nightshift/commands/cmd-$(date +%s%N).json"
+
+    mkdir -p "$PROJECT_DIR/.nightshift/commands"
+
+    case "$cmd" in
+        stop|pause|resume)
+            echo "{\"command\":\"$cmd\",\"timestamp\":\"$timestamp\"}" > "$cmdfile"
+            ;;
+        adjust)
+            local msg="$2"
+            echo "{\"command\":\"adjust\",\"timestamp\":\"$timestamp\",\"message\":\"$msg\"}" > "$cmdfile"
+            ;;
+    esac
+    echo "已发送 $cmd 命令到 $PROJECT_DIR"
+}
+
+daemon_alive() {
+    if [ ! -f "$PROJECT_DIR/.nightshift/daemon.lock" ]; then
+        return 1
+    fi
+    local daemon_pid
+    daemon_pid=$(cat "$PROJECT_DIR/.nightshift/daemon.lock" 2>/dev/null | grep -oP 'PID=\K\d+' || echo "")
+    if [ -z "$daemon_pid" ]; then
+        return 1
+    fi
+    kill -0 "$daemon_pid" 2>/dev/null
+}
+
+show_status() {
+    local status_file="$PROJECT_DIR/.nightshift/status.json"
+    if [ ! -f "$status_file" ]; then
+        echo "状态: 无状态文件（daemon 未运行或尚未写入）"
+        return
+    fi
+
+    local state task_name task_step completed total elapsed errors
+    state=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "未知")
+    task_name=$(grep -oP '"name"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "-")
+    task_step=$(grep -oP '"step"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "-")
+    completed=$(grep -oP '"tasks_completed"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
+    total=$(grep -oP '"tasks_total"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
+    elapsed=$(grep -oP '"elapsed_minutes"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
+    errors=$(grep -oP '"errors"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
+
+    echo "状态:     $state"
+    echo "当前任务: $task_name"
+    echo "  步骤:   $task_step"
+    echo "进度:     $completed/$total 任务完成"
+    echo "耗时:     ${elapsed} 分钟"
+    echo "错误:     $errors"
+}
+
+show_decisions() {
+    local dec_dir="$PROJECT_DIR/.nightshift/decisions"
+    if [ ! -d "$dec_dir" ] || [ -z "$(ls -A "$dec_dir" 2>/dev/null)" ]; then
+        echo "无决策日志"
+        return
+    fi
+
+    local limit=999
+    for arg in "$@"; do
+        if [ "$arg" = "--last" ]; then
+            shift
+            limit="${1:-10}"
+            shift 2>/dev/null || true
+        fi
+    done
+
+    ls -1t "$dec_dir"/dec-*.json 2>/dev/null | head -n "$limit" | while read -r f; do
+        local id dtype summary
+        id=$(grep -oP '"id"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || basename "$f")
+        dtype=$(grep -oP '"type"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "?")
+        summary=$(grep -oP '"summary"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "无摘要")
+        printf "  %-30s %-20s %s\n" "$id" "$dtype" "$summary"
+    done
+}
+
+case "$COMMAND" in
+    daemon)
+        SUB="${1:-}"
+        shift 2>/dev/null || true
+        case "$SUB" in
+            start)
+                if daemon_alive; then
+                    echo "错误: daemon 已在运行。先执行 nightshift daemon stop"
+                    exit 1
+                fi
+                local daemon_opts=""
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        --mode) daemon_opts="$daemon_opts --mode $2"; shift 2 ;;
+                        --budget) daemon_opts="$daemon_opts --budget $2"; shift 2 ;;
+                        *) shift ;;
+                    esac
+                done
+                nohup bash "$NIGHTSHIFT_FRAMEWORK/nightshift-daemon" "$PROJECT_DIR" $daemon_opts \
+                    > "$PROJECT_DIR/.nightshift/daemon.stdout.log" 2>&1 &
+                echo "Daemon 已启动，PID: $!"
+                echo "后台日志: $PROJECT_DIR/.nightshift/daemon.stdout.log"
+                echo "查看状态: nightshift status $PROJECT_DIR"
+                ;;
+            stop)
+                if ! daemon_alive; then
+                    echo "错误: daemon 未在运行"
+                    exit 1
+                fi
+                write_command stop
+                ;;
+            pause)
+                if ! daemon_alive; then
+                    echo "错误: daemon 未在运行"
+                    exit 1
+                fi
+                write_command pause
+                ;;
+            resume)
+                if ! daemon_alive; then
+                    echo "错误: daemon 未在运行"
+                    exit 1
+                fi
+                write_command resume
+                ;;
+            *)
+                usage
+                ;;
+        esac
+        ;;
+    adjust)
+        if ! daemon_alive; then
+            echo "提示: daemon 未在运行。指令将被写入 NIGHTSHIFT.md 的「当前阶段」，下次 daemon 或 cron 启动时生效。"
+            local msg="$*"
+            local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
+            echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+            echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+            echo "已追加到 NIGHTSHIFT.md: $adjust_line"
+            exit 0
+        fi
+        write_command adjust "$*"
+        ;;
+    status)
+        local watch_mode=false
+        for arg in "$@"; do
+            [ "$arg" = "--watch" ] && watch_mode=true
+        done
+        if $watch_mode; then
+            while true; do
+                clear 2>/dev/null || true
+                show_status
+                echo ""
+                echo "--- 每 5 秒刷新，Ctrl+C 退出 ---"
+                sleep 5
+            done
+        else
+            show_status
+        fi
+        ;;
+    decisions)
+        show_decisions "$@"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage
+        ;;
+esac
