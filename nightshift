@@ -53,7 +53,10 @@ write_command() {
             ;;
         adjust)
             local msg="$2"
-            echo "{\"command\":\"adjust\",\"timestamp\":\"$timestamp\",\"message\":\"$msg\"}" > "$cmdfile"
+            python3 -c "
+import json, sys
+print(json.dumps({'command':'adjust','timestamp':sys.argv[1],'message':sys.argv[2]}))
+" "$timestamp" "$msg" > "$cmdfile"
             ;;
     esac
     echo "已发送 $cmd 命令到 $PROJECT_DIR"
@@ -130,15 +133,15 @@ case "$COMMAND" in
                     echo "错误: daemon 已在运行。先执行 nightshift daemon stop"
                     exit 1
                 fi
-                local daemon_opts=""
+                daemon_opts=()
                 while [ $# -gt 0 ]; do
                     case "$1" in
-                        --mode) daemon_opts="$daemon_opts --mode $2"; shift 2 ;;
-                        --budget) daemon_opts="$daemon_opts --budget $2"; shift 2 ;;
+                        --mode) daemon_opts+=("--mode" "$2"); shift 2 ;;
+                        --budget) daemon_opts+=("--budget" "$2"); shift 2 ;;
                         *) shift ;;
                     esac
                 done
-                nohup bash "$NIGHTSHIFT_FRAMEWORK/nightshift-daemon" "$PROJECT_DIR" $daemon_opts \
+                nohup bash "$NIGHTSHIFT_FRAMEWORK/nightshift-daemon" "$PROJECT_DIR" "${daemon_opts[@]}" \
                     > "$PROJECT_DIR/.nightshift/daemon.stdout.log" 2>&1 &
                 echo "Daemon 已启动，PID: $!"
                 echo "后台日志: $PROJECT_DIR/.nightshift/daemon.stdout.log"
@@ -173,7 +176,7 @@ case "$COMMAND" in
     adjust)
         if ! daemon_alive; then
             echo "提示: daemon 未在运行。指令将被写入 NIGHTSHIFT.md 的「当前阶段」，下次 daemon 或 cron 启动时生效。"
-            local msg="$*"
+            msg="$*"
             local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
             echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
             echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
@@ -183,7 +186,7 @@ case "$COMMAND" in
         write_command adjust "$*"
         ;;
     status)
-        local watch_mode=false
+        watch_mode=false
         for arg in "$@"; do
             [ "$arg" = "--watch" ] && watch_mode=true
         done
