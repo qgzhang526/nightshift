@@ -35,7 +35,7 @@ done
 # ---- Logging ----
 DAEMON_LOG="$PROJECT_DIR/.nightshift/daemon.log"
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$DAEMON_LOG"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] "$*" | tee -a "$DAEMON_LOG"
 }
 
 # ---- Config loading ----
@@ -104,8 +104,6 @@ run_preflight() {
 # ---- Lock management (uses same session.lock as cron) ----
 LOCK_FILE="$PROJECT_DIR/.nightshift/session.lock"
 DAEMON_LOCK_FILE="$PROJECT_DIR/.nightshift/daemon.lock"
-LOCK_FD=200
-
 acquire_lock() {
     if [ -f "$LOCK_FILE" ]; then
         LOCK_MTIME=$(stat -c %Y "$LOCK_FILE" 2>/dev/null || stat -f %m "$LOCK_FILE" 2>/dev/null || echo "")
@@ -118,7 +116,7 @@ acquire_lock() {
         fi
     fi
 
-    eval "exec ${LOCK_FD}>\"$LOCK_FILE\"" 2>/dev/null || {
+    exec {LOCK_FD}>"$LOCK_FILE" 2>/dev/null || {
         log "FATAL: Cannot create lock file at $LOCK_FILE"
         exit 1
     }
@@ -156,21 +154,21 @@ create_session_branch() {
     if [ ! -d "$PROJECT_DIR/.git" ]; then
         return
     fi
-    (
-        cd "$PROJECT_DIR"
-        if [ -f "$STATUS_FILE" ]; then
-            PREV_STATE=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$STATUS_FILE" 2>/dev/null || echo "running")
-            if [ "$PREV_STATE" = "paused" ]; then
-                DAEMON_STATE="paused"
-                log "Resuming daemon in PAUSED state (from previous run). Send 'resume' to continue."
-                write_status "paused"
-                return
-            fi
+    cd "$PROJECT_DIR"
+    if [ -f "$STATUS_FILE" ]; then
+        PREV_STATE=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$STATUS_FILE" 2>/dev/null || echo "running")
+        if [ "$PREV_STATE" = "paused" ]; then
+            DAEMON_STATE="paused"
+            log "Resuming daemon in PAUSED state (from previous run). Send 'resume' to continue."
+            write_status "paused"
+            cd - > /dev/null
+            return
         fi
-        DAEMON_STATE="running"
-        git checkout -b "$DAEMON_BRANCH" 2>/dev/null || true
-        log "Session branch: $DAEMON_BRANCH"
-    )
+    fi
+    DAEMON_STATE="running"
+    git checkout -b "$DAEMON_BRANCH" 2>/dev/null || true
+    log "Session branch: $DAEMON_BRANCH"
+    cd - > /dev/null
 }
 
 # ---- Command processing ----
@@ -178,13 +176,7 @@ process_commands() {
     local cmd_dir="$PROJECT_DIR/.nightshift/commands"
     local processed_dir="$PROJECT_DIR/.nightshift/commands/processed"
 
-    local files
-    files=$(ls -1t "$cmd_dir"/cmd-*.json 2>/dev/null || true)
-    if [ -z "$files" ]; then
-        return
-    fi
-
-    for f in $files; do
+    while IFS= read -r f; do
         [ -f "$f" ] || continue
         local cmd
         cmd=$(grep -oP '"command"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "")
@@ -229,7 +221,7 @@ process_commands() {
 
         mkdir -p "$processed_dir"
         mv "$f" "$processed_dir/" 2>/dev/null || true
-    done
+    done < <(ls -1t "$cmd_dir"/cmd-*.json 2>/dev/null; true)
 }
 
 # ---- OpenCode invocation ----
@@ -349,7 +341,7 @@ do_cleanup() {
 - Commits: $COMMIT_COUNT
 - Decisions logged: $DEC_COUNT
 - Errors: $ERRORS
-- Quality checks: $(( TASKS_COMPLETED / QUALITY_INTERVAL ))
+- Quality checks: $(( QUALITY_INTERVAL > 0 ? TASKS_COMPLETED / QUALITY_INTERVAL : 0 ))
 
 ## Final State
 $(cat "$STATUS_FILE" 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "Status file unavailable")
@@ -449,12 +441,14 @@ while true; do
 DECEOF
         }
     }
+    sleep 2
 
     if [ "$QUALITY_DUE" = "true" ]; then
         TASKS_SINCE_QUALITY=0
     else
         TASKS_SINCE_QUALITY=$((TASKS_SINCE_QUALITY + 1))
         TASKS_COMPLETED=$((TASKS_COMPLETED + 1))
+        TASKS_TOTAL=$((TASKS_TOTAL + 1))
     fi
 
     write_status "$DAEMON_STATE" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
