@@ -287,7 +287,6 @@ When running in DAEMON MODE:
 - Write decisions to .nightshift/decisions/dec-<timestamp>.json (record, don't wait).
 - Task granularity: one endpoint/function/bugfix per call.
 - Max $MAX_PARALLEL_SUBAGENTS sub-agent(s), serial.
-- Read .nightshift/commands/ for new commands from human; move processed to commands/processed/.
 PROMPT
 )
 
