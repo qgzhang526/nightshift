@@ -154,7 +154,7 @@ acquire_lock() {
     fi
 
     echo "DAEMON_PID=$$ STARTED=$(date '+%Y-%m-%d %H:%M:%S')" >&${LOCK_FD}
-    echo "$$" > "$DAEMON_LOCK_FILE"
+    echo "PID=$$" > "$DAEMON_LOCK_FILE"
 
     trap 'flock -u '"$LOCK_FD"' 2>/dev/null; rm -f "$LOCK_FILE" "$DAEMON_LOCK_FILE"' EXIT
 }
