@@ -62,17 +62,44 @@ write_status() {
     local errors="${7:-0}"
     local elapsed=$(( ($(date +%s) - START_TIME) / 60 ))
 
-    local json="{\"project\":\"$(basename "$PROJECT_DIR")\",\"state\":\"$state\",\"daemon_pid\":$$,\"mode\":\"$DAEMON_MODE\",\"time_budget_minutes\":${TIME_BUDGET_MINUTES:-null},"
-    if [ -n "$task_name" ]; then
-        json="${json}\"current_task\":{\"name\":\"$task_name\",\"step\":\"$task_step\"},"
-    else
-        json="${json}\"current_task\":null,"
-    fi
-    json="${json}\"session\":{\"id\":\"$DAEMON_ID\",\"branch\":\"$DAEMON_BRANCH\",\"started\":\"$(date -u -d @$START_TIME +%FT%TZ 2>/dev/null || date -u +%FT%TZ)\",\"elapsed_minutes\":$elapsed},"
-    json="${json}\"progress\":{\"tasks_completed\":$tasks_completed,\"tasks_total\":$tasks_total,\"tasks_since_last_quality\":$tasks_since_quality,\"quality_checks_passed\":0,\"errors\":$errors},"
-    json="${json}\"sub_agents_active\":0,\"last_error\":null,\"last_updated\":\"$(date -u +%FT%TZ)\"}"
+    local started_iso
+    started_iso=$(date -u -d @$START_TIME +%FT%TZ 2>/dev/null || date -u +%FT%TZ)
+    local updated_iso
+    updated_iso=$(date -u +%FT%TZ)
 
-    echo "$json" > "$STATUS_FILE"
+    python3 -c "
+import json, sys
+print(json.dumps({
+    'project': sys.argv[1],
+    'state': sys.argv[2],
+    'daemon_pid': int(sys.argv[3]),
+    'mode': sys.argv[4],
+    'time_budget_minutes': int(sys.argv[5]) if sys.argv[5] else None,
+    'current_task': {'name': sys.argv[6], 'step': sys.argv[7]} if sys.argv[6] else None,
+    'session': {
+        'id': sys.argv[8],
+        'branch': sys.argv[9],
+        'started': sys.argv[10],
+        'elapsed_minutes': int(sys.argv[11])
+    },
+    'progress': {
+        'tasks_completed': int(sys.argv[12]),
+        'tasks_total': int(sys.argv[13]),
+        'tasks_since_last_quality': int(sys.argv[14]),
+        'quality_checks_passed': 0,
+        'errors': int(sys.argv[15])
+    },
+    'sub_agents_active': 0,
+    'last_error': None,
+    'last_updated': sys.argv[16]
+}))
+" "$(basename "$PROJECT_DIR")" "$state" "$$" "$DAEMON_MODE" "${TIME_BUDGET_MINUTES:-}" \
+  "$task_name" "$task_step" "$DAEMON_ID" "$DAEMON_BRANCH" "$started_iso" "$elapsed" \
+  "$tasks_completed" "$tasks_total" "$tasks_since_quality" "$errors" "$updated_iso" \
+  > "$STATUS_FILE" 2>/dev/null || {
+    # Fallback: simple echo (python3 not available)
+    echo "{\"project\":\"$(basename "$PROJECT_DIR")\",\"state\":\"$state\",\"mode\":\"$DAEMON_MODE\",\"progress\":{\"tasks_completed\":$tasks_completed,\"tasks_total\":$tasks_total},\"last_updated\":\"$updated_iso\"}" > "$STATUS_FILE"
+}
 }
 
 # ---- Pre-flight checks ----
@@ -205,14 +232,8 @@ process_commands() {
                 if [ -n "$msg" ]; then
                     local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
                     if [ -f "$PROJECT_DIR/NIGHTSHIFT.md" ]; then
-                        local phase_line
-                        phase_line=$(grep -n '当前阶段' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
-                        if [ -n "$phase_line" ]; then
-                            phase_line=$((phase_line + 2))
-                            sed -i "${phase_line}i$adjust_line" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                        else
-                            echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                        fi
+                        echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
                     fi
                     log "Adjust command appended to NIGHTSHIFT.md: $msg"
                 fi
