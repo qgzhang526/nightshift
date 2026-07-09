@@ -177,7 +177,7 @@ case "$COMMAND" in
         if ! daemon_alive; then
             echo "提示: daemon 未在运行。指令将被写入 NIGHTSHIFT.md 的「当前阶段」，下次 daemon 或 cron 启动时生效。"
             msg="$*"
-            local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
+            adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
             echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
             echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
             echo "已追加到 NIGHTSHIFT.md: $adjust_line"
