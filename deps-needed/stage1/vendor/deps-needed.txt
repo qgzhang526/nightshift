@@ -1,0 +1,20 @@
+# Dependencies needed for probeX project
+# These packages must be downloaded and placed in vendor/ directory
+# Format: module_path version
+
+# Database
+gorm.io/gorm v1.25.9
+gorm.io/driver/sqlite v1.5.4
+github.com/mattn/go-sqlite3 v1.14.22
+
+# Alternative pure-Go SQLite (no CGO required)
+modernc.org/sqlite v1.20.0
+
+# National cryptography (SM2/SM3/SM4) - for future use
+github.com/tjfoc/gmsm v1.3.0
+
+# System utilities (for CPU/disk/network monitoring)
+github.com/shirou/gopsutil/v3 v3.24.5
+
+# YAML config parsing (optional, currently using env vars)
+gopkg.in/yaml.v3 v3.0.1
