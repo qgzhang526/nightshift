@@ -255,38 +255,17 @@ call_opencode() {
     full_prompt=$(cat <<PROMPT
 $prompt_text
 
-## DAEMON MODE ACTIVE
+## DAEMON SESSION INFO
 
-You are running in daemon mode (continuous loop). The daemon invokes you repeatedly — each call is one step of work. After completing your step, exit. The daemon will call you again.
+You are running in daemon mode. For detailed instructions, see the `## DAEMON MODE` section in your main prompt — this block only provides session-specific values.
 
-**Mode:** $DAEMON_MODE
-**Quality check due:** $quality_due
-**Session branch:** $DAEMON_BRANCH
-**Session ID:** $DAEMON_ID
-**Max parallel sub-agents:** $MAX_PARALLEL_SUBAGENTS
-**Time budget:** ${TIME_BUDGET_MINUTES:-none} minutes
-**Remaining:** ${TIME_BUDGET_REMAINING:-none} minutes
-
-## PHASE-SPECIFIC INSTRUCTIONS
-
-When running in DAEMON MODE:
-- You will be called repeatedly. Each call, do ONE thing and exit.
-- Read NIGHTSHIFT.md first to understand current state and pending tasks.
-- ONE task per call. ONE commit per task. Then exit.
-- If quality_due=true: run full tests + build + lint + code review, exit.
-- If no pending tasks AND mode=active: decompose goals, write to 待办清单, record decisions, exit.
-- If no pending tasks AND mode=idle: mark phase complete, exit.
-- Commit format (MANDATORY):
-  <type>: <concise summary>
-  - Decision: <what choice and why>
-  - Files: <files created/modified>
-  - Next: <what should happen next>
-- Git log: git log $DAEMON_BRANCH~1..HEAD --oneline (max 50)
-- Check git diff specs/ for human changes before executing tasks.
-- Update NIGHTSHIFT.md "上次中断点" before each task, clear after commit.
-- Write decisions to .nightshift/decisions/dec-<timestamp>.json (record, don't wait).
-- Task granularity: one endpoint/function/bugfix per call.
-- Max $MAX_PARALLEL_SUBAGENTS sub-agent(s), serial.
+- **Mode:** $DAEMON_MODE
+- **Quality check due:** $quality_due
+- **Session branch:** $DAEMON_BRANCH
+- **Session ID:** $DAEMON_ID
+- **Max parallel sub-agents:** $MAX_PARALLEL_SUBAGENTS
+- **Time budget:** ${TIME_BUDGET_MINUTES:-none} minutes
+- **Remaining:** ${TIME_BUDGET_REMAINING:-none} minutes
 PROMPT
 )
 

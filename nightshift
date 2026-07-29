@@ -20,6 +20,12 @@ Commands:
 
   adjust <dir> <msg>  Send guidance to agent
 
+  project derive <dir> --app <name> [--from <base>]
+                      Derive a new app from an existing one in a Monorepo
+
+  rollback <dir> [--tag <tag>]
+                      Rollback to a previous nightshift tag
+
   status <dir>        Show current daemon status
   decisions <dir>     List agent decision log
   decisions <dir> --last N   Show last N decisions
@@ -57,6 +63,13 @@ write_command() {
 import json, sys
 print(json.dumps({'command':'adjust','timestamp':sys.argv[1],'message':sys.argv[2]}))
 " "$timestamp" "$msg" > "$cmdfile"
+            ;;
+        rollback)
+            local tag="$2"
+            python3 -c "
+import json, sys
+print(json.dumps({'command':'adjust','timestamp':sys.argv[1],'message':sys.argv[2]}))
+" "$timestamp" "ROLLBACK: 回滚到 tag $tag，撤销该 tag 之后的所有提交。重置待办清单，从回滚点重新拆解任务。" > "$cmdfile"
             ;;
     esac
     echo "已发送 $cmd 命令到 $PROJECT_DIR"
@@ -184,6 +197,172 @@ case "$COMMAND" in
             exit 0
         fi
         write_command adjust "$*"
+        ;;
+    project)
+        SUB="${1:-}"
+        shift 2>/dev/null || true
+        case "$SUB" in
+            derive)
+                local app_name=""
+                local base_app=""
+                while [ $# -gt 0 ]; do
+                    case "$1" in
+                        --app) app_name="$2"; shift 2 ;;
+                        --from) base_app="$2"; shift 2 ;;
+                        *) shift ;;
+                    esac
+                done
+                if [ -z "$app_name" ]; then
+                    echo "用法: nightshift project derive <dir> --app <name> [--from <base>]"
+                    exit 1
+                fi
+                if [ ! -f "$PROJECT_DIR/NIGHTSHIFT.md" ]; then
+                    echo "错误: $PROJECT_DIR 不是 Nightshift 项目（缺少 NIGHTSHIFT.md）"
+                    exit 1
+                fi
+                if ! grep -q '项目结构' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null; then
+                    echo "错误: 当前项目不是 Monorepo（NIGHTSHIFT.md 缺少「项目结构」section）"
+                    echo "请先用 init-project.sh --migrate-from 或手动添加「项目结构」section"
+                    exit 1
+                fi
+                # Discover existing apps
+                local existing_apps
+                existing_apps=$(grep -oP 'cmd/\K[^/]+' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | grep -v '^$' | sort -u || echo "")
+                if [ -z "$base_app" ]; then
+                    base_app=$(echo "$existing_apps" | head -1)
+                fi
+                if [ -z "$base_app" ]; then
+                    echo "错误: 在 NIGHTSHIFT.md 中未找到已有应用。请确保「项目结构」section 填写正确"
+                    exit 1
+                fi
+                if echo "$existing_apps" | grep -qx "$app_name" 2>/dev/null; then
+                    echo "错误: 应用 '$app_name' 已存在"
+                    exit 1
+                fi
+                if [ -d "$PROJECT_DIR/cmd/$app_name" ] || [ -d "$PROJECT_DIR/internal/$app_name" ]; then
+                    echo "错误: 目录 cmd/$app_name 或 internal/$app_name 已存在"
+                    exit 1
+                fi
+
+                echo "在 Monorepo 中衍生新应用: $app_name (基座: $base_app)"
+
+                # Create directories
+                mkdir -p "$PROJECT_DIR/cmd/$app_name"
+                mkdir -p "$PROJECT_DIR/internal/$app_name"
+                mkdir -p "$PROJECT_DIR/specs/$app_name"
+
+                # Copy base main.go as starting point
+                if [ -f "$PROJECT_DIR/cmd/$base_app/main.go" ]; then
+                    cp "$PROJECT_DIR/cmd/$base_app/main.go" "$PROJECT_DIR/cmd/$app_name/main.go"
+                    echo "[OK] cmd/$app_name/main.go created (from base)"
+                else
+                    cat > "$PROJECT_DIR/cmd/$app_name/main.go" <<GOEOF
+package main
+
+func main() {
+    // TODO: implement $app_name entry point
+}
+GOEOF
+                    echo "[OK] cmd/$app_name/main.go created (template)"
+                fi
+
+                # Add placeholder README in specs
+                cat > "$PROJECT_DIR/specs/$app_name/README.md" <<SPECEOF
+# $app_name 独有 Spec
+
+待补充。
+SPECEOF
+
+                # Update NIGHTSHIFT.md: add app entry in 项目结构
+                local section_line
+                section_line=$(grep -n '## 项目结构' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
+                if [ -n "$section_line" ]; then
+                    local insert_line=$((section_line + 8))
+                    local entry="\n- 衍生应用：$app_name\n  构建产物：bin/$app_name\n  说明：基于 $base_app 衍生"
+                    sed -i "${insert_line}a\\$entry" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
+                        echo "$entry" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                    }
+                fi
+
+                # Update NIGHTSHIFT.md: add rows in 模块归属 table
+                local table_line
+                table_line=$(grep -n '## 模块归属' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
+                if [ -n "$table_line" ]; then
+                    local end_line=$((table_line + 1))
+                    # Find end of table section (next ## header)
+                    local next_section
+                    next_section=$(tail -n +"$end_line" "$PROJECT_DIR/NIGHTSHIFT.md" | grep -n '^## ' | head -1 | cut -d: -f1 || echo "")
+                    if [ -n "$next_section" ]; then
+                        end_line=$((table_line + next_section - 1))
+                    else
+                        end_line=$(wc -l < "$PROJECT_DIR/NIGHTSHIFT.md")
+                    fi
+                    local insert_before=$end_line
+                    local new_rows="| internal/$app_name/ | $app_name | $app_name |\n| cmd/$app_name/ | $app_name | $app_name |"
+                    sed -i "${insert_before}i\\$new_rows" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
+                        echo "$new_rows" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                    }
+                fi
+
+                # Append init tasks to 待办清单
+                local todo_line
+                todo_line=$(grep -n '## 待办清单' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
+                if [ -n "$todo_line" ]; then
+                    local init_task1="- [ ] [$app_name] 分析基座代码，确定共享模块与独有模块边界"
+                    local init_task2="- [ ] [$app_name] 实现 $app_name 独有功能模块"
+                    local init_task3="- [ ] [$app_name] 编写 $app_name 独有 spec（specs/$app_name/）"
+                    sed -i "${todo_line}a\\$init_task1\n$init_task2\n$init_task3" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
+                        echo "$init_task1" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        echo "$init_task2" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        echo "$init_task3" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                    }
+                fi
+
+                echo ""
+                echo "衍生完成！新建的应用: $app_name"
+                echo "  入口:  cmd/$app_name/main.go"
+                echo "  模块:  internal/$app_name/"
+                echo "  Spec:  specs/$app_name/"
+                echo ""
+                echo "下一步:"
+                echo "  1. 编辑 cmd/$app_name/main.go — 调整 import 和初始化逻辑"
+                echo "  2. 编辑 NIGHTSHIFT.md — 完善「项目结构」中 $app_name 的描述"
+                echo "  3. 启动 Nightshift 会话让 agent 开始开发 $app_name"
+                ;;
+            *)
+                echo "Usage: nightshift project derive <dir> --app <name> [--from <base>]"
+                exit 1
+                ;;
+        esac
+        ;;
+    rollback)
+        rollback_tag=""
+        rollback_args=("$@")
+        for ((i=0; i<${#rollback_args[@]}; i++)); do
+            if [ "${rollback_args[$i]}" = "--tag" ] && [ $((i+1)) -lt ${#rollback_args[@]} ]; then
+                rollback_tag="${rollback_args[$i+1]}"
+                break
+            fi
+        done
+        if [ -z "$rollback_tag" ]; then
+            echo "用法: nightshift rollback <dir> --tag <tag>"
+            echo "可用 tags:"
+            ( cd "$PROJECT_DIR" && git tag -l 'nightshift*' 'ns-daemon*' 2>/dev/null ) | head -10
+            exit 1
+        fi
+        if ! ( cd "$PROJECT_DIR" && git rev-parse "$rollback_tag" >/dev/null 2>&1 ); then
+            echo "错误: tag '$rollback_tag' 不存在"
+            exit 1
+        fi
+        if ! daemon_alive; then
+            echo "提示: daemon 未在运行。指令将被写入 NIGHTSHIFT.md，下次 daemon 或 cron 启动时生效。"
+            rollback_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] ROLLBACK: 回滚到 tag $rollback_tag，撤销该 tag 之后的所有提交。重置待办清单，从回滚点重新拆解任务。"
+            echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+            echo "$rollback_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+            echo "已追加到 NIGHTSHIFT.md: $rollback_line"
+            exit 0
+        fi
+        write_command rollback "$rollback_tag"
         ;;
     status)
         watch_mode=false

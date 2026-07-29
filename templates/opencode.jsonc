@@ -1,0 +1,96 @@
+{
+  // opencode 项目级配置
+  // 文档: https://opencode.ai/docs
+  //
+  // 此文件放在项目根目录，opencode 启动时自动加载。
+  // 配置 API Key 请用环境变量，不要写在此文件中。
+  //
+  // 项目环境：Golang 纯后端服务，无前端页面
+  // 运行环境：Linux Ubuntu 24.04
+
+  "$schema": "https://opencode.ai/config.json",
+
+  // 模型配置（按需修改）
+  // "model": "xt/qwen3.6-27b",
+
+  // 自定义 AI 提供商（内网模型）
+  // "provider": {
+  //   "xt": {
+  //     "name": "本地模型",
+  //     "npm": "@ai-sdk/openai-compatible",
+  //     "models": {
+  //       "qwen3.6-27b": { "name": "qwen3.6-27b" }
+  //     },
+  //     "options": {
+  //       "baseURL": "http://192.168.137.2:8000/v1"
+  //     }
+  //   }
+  // },
+
+  // ── 权限配置 ──────────────────────────────────────────────
+  // 限制 opencode 只能操作项目目录内的文件，禁止访问项目目录外的路径。
+  // 无人值守场景下所有权限设为 allow 或 deny，不使用 ask（无人工确认）。
+  //
+  // 文档: https://opencode.ai/docs/permissions
+  "permission": {
+    // 默认允许所有操作（项目目录内）
+    "*": "allow",
+
+    // 禁止访问项目目录外的任何路径（read/edit/glob/grep/bash 均受限）
+    "external_directory": "deny",
+
+    // 文件读取：项目目录内允许，敏感文件禁止
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "*.env.example": "allow"
+    },
+
+    // 文件编辑：项目目录内允许
+    "edit": {
+      "*": "allow"
+    },
+
+    // Shell 命令：默认允许，禁止危险命令
+    "bash": {
+      "*": "allow",
+      "rm -rf /*": "deny",
+      "rm -rf /": "deny",
+      "rm -rf ~/*": "deny",
+      "rm -rf ~": "deny",
+      "sudo *": "deny",
+      "su *": "deny",
+      "chmod -R /*": "deny",
+      "chown -R /*": "deny",
+      "dd *": "deny",
+      "mkfs*": "deny",
+      "mount *": "deny",
+      "umount *": "deny",
+      "shutdown *": "deny",
+      "reboot *": "deny",
+      "kill -9 *": "deny",
+      "pkill *": "deny"
+    }
+  },
+
+  // ── 上下文管理 ──────────────────────────────────────────────
+  // 文档: https://opencode.ai/docs/config#compaction
+  //
+  // auto=true: 上下文快满时自动压缩（默认已开启）
+  // prune=true: 自动清除旧的 tool output 释放 token（关键！默认关闭）
+  // reserved=15000: 为压缩过程预留的 token 缓冲区，防止溢出
+  "compaction": {
+    "auto": true,
+    "prune": true,
+    "reserved": 15000
+  },
+
+  // Skills 路径（如有自定义 skills）
+  // "skills": {
+  //   "paths": ["~/.config/opencode/node_modules/superpowers/skills"]
+  // },
+
+  // 插件（离线环境用本地路径）
+  // "plugin": ["./plugins/superpowers.js"]
+}

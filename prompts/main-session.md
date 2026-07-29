@@ -51,6 +51,25 @@ Before doing anything else, you MUST understand the current project state:
     - Assume Brownfield if source files exist, Greenfield if not.
     - Log a warning in the daily report: "NIGHTSHIFT.md 当前阶段字段为空，已根据代码存在情况自动判断为 XX 模式"
 
+3c. **DETECT PROJECT STRUCTURE.** Determine if this is a single-app or Monorepo project:
+
+    **Primary check:** Read NIGHTSHIFT.md "项目结构" section.
+    - If the section exists and declares type "Monorepo" with 2+ apps → **Monorepo mode**.
+      Read "模块归属" table to build an app→module→test_scope mapping.
+      Apps are identified by their entry in the table's "归属" column.
+    - If the section is absent or empty → **fallback to directory scan**.
+
+    **Fallback check:** Count `cmd/` subdirectories containing `main.go`:
+    ```bash
+    ls -d cmd/*/main.go 2>/dev/null | wc -l
+    ```
+    - If count ≥ 2: **Monorepo mode** (detected via directory structure).
+      Log a suggestion in the daily report: "检测到多应用目录结构 (N 个 main.go)，建议在 NIGHTSHIFT.md 中补充「项目结构」和「模块归属」section 以明确共享/独有模块边界。"
+      Default assumption without「模块归属」table: `internal/<name>/` belongs to app `<name>`, `internal/common/` (if exists) is shared.
+    - If count ≤ 1: **Single-app mode**. Proceed as normal.
+
+    In Monorepo mode, always use the「模块归属」table as the authoritative source for which modules affect which apps during testing and building. If the table is absent, derive from directory structure (see fallback check above).
+
 4. **Create session branch.** Create and switch to a new branch using the session-unique name from SESSION INFO:
    ```bash
    git checkout -b <SESSION_BRANCH>
@@ -110,7 +129,7 @@ Before doing anything else, you MUST understand the current project state:
    - If `.nightshift/deps-needed.txt` already has entries from a previous session, verify if `vendor/` has been updated before re-adding the same packages.
    - **Read** `constraints.md` section "离线依赖管理" for the full workflow.
 
-6c. **Ensure dependencies are installed.** (After vendor check)
+6d. **Ensure dependencies are installed.** (After vendor check)
    - Node.js: if `node_modules/` does not exist, run `npm install` (or `yarn install` / `pnpm install` if lockfile present).
    - Go: run `go mod download` to ensure all modules are cached.
    - Python: if `.venv/` or `venv/` does not exist, create it and `pip install -r requirements.txt` (or `pip install -e .`).
@@ -293,6 +312,8 @@ If NIGHTSHIFT.md's task list is empty or all items checked:
 4. Break the goal into independent, testable subtasks. For each API endpoint in specs, ensure a corresponding implementation task. For each flow scenario, ensure tasks for sequential steps AND an integration test for the full flow. If `pages.md` exists and has content (not marked "无前端"), ensure frontend tasks.
    - **Dependency-blocked tasks:** If a task requires a third-party package that was flagged as missing in the step 6a audit, write it as: `- [ ] [阻塞: 缺少依赖] task name`. These tasks wait for the human to download dependencies. Prioritize standard-library-only tasks first.
 5. **Order tasks by dependency.** Use this standard ordering as a starting point:
+
+    **Single-app project:**
     1. Project scaffolding (directory structure, config files, dependency setup)
     2. Database models + migrations (from `models.md`)
     3. Auth / API Key middleware (from `permissions.md` — skip if "无需认证" or "API Key only" with no RBAC)
@@ -301,6 +322,39 @@ If NIGHTSHIFT.md's task list is empty or all items checked:
     6. Flow integration tests (from `flow-*.md`)
     7. Frontend pages (from `pages.md` — skip this step if NIGHTSHIFT.md says "前端：无")
     8. Non-functional hardening (from `constraints.md`)
+
+    **Monorepo project (detected in step 3c):**
+    1. [共享] Monorepo scaffolding (internal/common/ structure, shared config, shared dependencies)
+    2. [共享] Shared database models + migrations (from `specs/common/models.md`)
+    3. [共享] Shared middleware (auth/CORS/logging in `internal/common/`)
+    4. [共享] Shared business rules / policy engine (from `specs/common/rules.md`)
+    5. [app] For each app, in dependency order: app-specific endpoints (from `specs/<app>/api-*.md`)
+    6. [app] For each app: integration tests (from `specs/<app>/flow-*.md`)
+    7. [共享] Shared non-functional hardening (from `specs/common/constraints.md`)
+    8. [app] App-specific hardening
+
+    Prefix tasks with the app name tag: `- [ ] [<app-name>] task description`.
+    Shared module tasks have no prefix: `- [ ] task description`.
+    Example:
+    ```
+    - [ ] 抽取共享日志模块到 internal/common/logger/
+    - [ ] [base-app] 实现用户注册 API
+    - [ ] [derived-app] 实现自定义报告模块
+    ```
+
+    **Monorepo test strategy — always consult「模块归属」table before testing:**
+    ```
+    | You modified a file in...     | Run tests for...                      |
+    |-------------------------------|---------------------------------------|
+    | internal/common/              | ALL apps (go test ./cmd/...)          |
+    | internal/<app-name>/          | Only <app-name> (go test ./cmd/<app-name>/...) |
+    | cmd/<app-name>/               | Only <app-name> (go test ./cmd/<app-name>/...) |
+    | pkg/ (shared)                 | ALL apps                              |
+    | specs/common/                 | ALL apps                              |
+    | specs/<app-name>/             | Only <app-name>                       |
+    ```
+    Build verification follows the same logic: `go build ./cmd/<affected-app>/...`.
+    Always run `go build ./cmd/...` after shared module changes to verify all apps compile.
 6. Write the subtask list into NIGHTSHIFT.md's "待办清单" section with `[ ]` checkboxes
 7. Mark dependency order inline (e.g., "← 依赖: Task X")
 8. Commit: `git commit -m "nightshift: task decomposition"`
@@ -544,6 +598,9 @@ Your context window is limited (~128k tokens). Multi-task sessions risk overflow
 - Create merge tags with the wrong format — always use the exact pattern: `nightshift-<TODAY>-<SESSION_TIME>` (e.g., `nightshift-2026-06-24-0204`). Check SESSION INFO for the correct values.
 - In Brownfield bootstrap mode: modify existing source code — the first session is READ-ONLY. Only write draft spec files.
 - In Brownfield bootstrap mode: create a session branch or commit changes — the human must review drafts before any code work begins.
+- In Monorepo mode: confuse shared modules with app-specific modules — always consult the「模块归属」table before deciding which apps to test.
+- In Monorepo mode: modify `internal/common/` without running full `go build ./cmd/...` and `go test ./cmd/...` — shared changes affect all apps.
+- In Monorepo mode: reference specs from the wrong app (e.g., use `specs/base-app/api-user.md` when implementing `derived-app`). Each app's spec lives in its own directory.
 
 ## DAEMON MODE
 
@@ -559,7 +616,17 @@ When running in daemon mode (triggered by `nightshift-daemon`), the daemon invok
 
 3. **Decide what to do:**
 
-   If NIGHTSHIFT.md "待办清单" has uncompleted items:
+    **Priority — Check for ROLLBACK instruction.** If NIGHTSHIFT.md "当前阶段" contains an item
+    starting with "ROLLBACK:" (written by `nightshift rollback` CLI):
+      → Extract the tag name from the instruction.
+      → Run `git reset --hard <tag>` to revert all commits since that tag.
+      → Clear all `[x]` marks in "待办清单" for tasks affected by the rollback.
+      → Remove the ROLLBACK instruction from "当前阶段".
+      → Write a decision log: type=design_choice, summary="Rollback to <tag>".
+      → Commit the rollback: `git commit -m "nightshift: rollback to <tag>"`
+      → Exit. The next invocation will re-decompose from the rollback point.
+
+    If NIGHTSHIFT.md "待办清单" has uncompleted items:
      → Pick the next ready task. Execute ONE task with TDD. Commit. Update NIGHTSHIFT.md. Exit.
 
    If "待办清单" is empty AND "当前阶段" items are not complete:
@@ -567,9 +634,18 @@ When running in daemon mode (triggered by `nightshift-daemon`), the daemon invok
        draft missing specs into specs/, record decisions in .nightshift/decisions/dec-<timestamp>.json.
        Do NOT wait for human approval. Exit.
 
-   If "待办清单" is empty AND "当前阶段" is complete AND mode is "active":
-     → Read "总体目标". Decompose next phase into subtasks. Update "当前阶段". Write to "待办清单".
-       Same rules for missing specs. Record decisions. Exit.
+    If "待办清单" is empty AND "当前阶段" is complete AND mode is "active":
+      → Read "总体目标". Decompose next phase into subtasks. Update "当前阶段". Write to "待办清单".
+        Same rules for missing specs. Record decisions. Exit.
+
+        **Exception — maintenance mode:** If NIGHTSHIFT.md "当前阶段" equals "维护模式", do NOT
+        auto-decompose new tasks from "总体目标". Instead, check the "待办清单" for existing bugfix
+        tasks. If none remain, mark phase complete and exit (same as idle mode). Only fix bugs,
+        never add features.
+
+        **Monorepo — app rotation:** In Monorepo mode, when auto-decomposing from "总体目标", rotate
+        which app gets the next batch of tasks. If app A's current phase is complete and app B's is
+        not, decompose for app B first. This prevents one app from dominating the daemon's attention.
 
    If "待办清单" is empty AND "当前阶段" is complete AND mode is "idle":
      → Mark "当前阶段" as done in NIGHTSHIFT.md. Write status: complete. Exit (daemon will go idle).

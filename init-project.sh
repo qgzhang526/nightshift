@@ -1,17 +1,309 @@
 #!/bin/bash
 # init-project.sh - Initialize a new project for Nightshift
-# Usage: init-project.sh <project-dir>
+# Usage: init-project.sh <project-dir> [--migrate-from <source-dir>]
+#
+#   <project-dir>     Target project directory (created if not exists)
+#   --migrate-from    Migrate an existing single-app project into a Monorepo base
 
 set -euo pipefail
 
 PROJECT_DIR="${1:-}"
+MIGRATE_SOURCE=""
+
+shift 2>/dev/null || true
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --migrate-from)
+            MIGRATE_SOURCE="${2:-}"
+            shift 2
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
 
 if [ -z "$PROJECT_DIR" ]; then
-    echo "Usage: init-project.sh <project-dir>"
+    echo "Usage: init-project.sh <project-dir> [--migrate-from <source-dir>]"
     exit 1
 fi
 
 NIGHTSHIFT_FRAMEWORK="$(dirname "$(readlink -f "$0")")"
+
+# ---- migrate_from: Migrate existing project to Monorepo base ----
+migrate_from() {
+    local SOURCE_DIR="$1"
+    local SOURCE_NAME TARGET_NAME
+
+    if [ ! -d "$SOURCE_DIR" ]; then
+        echo "错误: 源项目目录不存在: $SOURCE_DIR"
+        exit 1
+    fi
+
+    SOURCE_DIR="$(readlink -f "$SOURCE_DIR")"
+    SOURCE_NAME="$(basename "$SOURCE_DIR")"
+    TARGET_NAME="$(basename "$PROJECT_DIR")"
+
+    if [ -d "$PROJECT_DIR" ] && [ -n "$(ls -A "$PROJECT_DIR" 2>/dev/null)" ]; then
+        echo "错误: 目标目录已存在且非空: $PROJECT_DIR"
+        echo "请选择空目录，或手动移除后重试。"
+        exit 1
+    fi
+
+    echo "=== Nightshift Monorepo 基座迁移 ==="
+    echo "源项目:   $SOURCE_DIR ($SOURCE_NAME)"
+    echo "目标项目: $PROJECT_DIR ($TARGET_NAME)"
+    echo ""
+
+    # ---- 1. Create Monorepo directory structure ----
+    mkdir -p "$PROJECT_DIR"
+    mkdir -p "$PROJECT_DIR/cmd/$SOURCE_NAME"
+    mkdir -p "$PROJECT_DIR/internal/common"
+    mkdir -p "$PROJECT_DIR/internal/$SOURCE_NAME"
+    mkdir -p "$PROJECT_DIR/pkg"
+    mkdir -p "$PROJECT_DIR/specs/$SOURCE_NAME"
+    mkdir -p "$PROJECT_DIR/specs/common"
+    mkdir -p "$PROJECT_DIR/reports"
+    mkdir -p "$PROJECT_DIR/.nightshift/commands"
+    mkdir -p "$PROJECT_DIR/.nightshift/commands/processed"
+    mkdir -p "$PROJECT_DIR/.nightshift/decisions"
+    mkdir -p "$PROJECT_DIR/.nightshift/prompts"
+
+    # ---- 2. Copy source code into Monorepo layout ----
+    if [ -d "$SOURCE_DIR/cmd/server" ]; then
+        cp -r "$SOURCE_DIR/cmd/server/." "$PROJECT_DIR/cmd/$SOURCE_NAME/" 2>/dev/null || true
+        echo "[OK] cmd/server/ → cmd/$SOURCE_NAME/"
+    elif [ -d "$SOURCE_DIR/cmd" ]; then
+        cp -r "$SOURCE_DIR/cmd/." "$PROJECT_DIR/cmd/$SOURCE_NAME/" 2>/dev/null || true
+        echo "[OK] cmd/ → cmd/$SOURCE_NAME/"
+    fi
+
+    if [ -d "$SOURCE_DIR/internal" ]; then
+        cp -r "$SOURCE_DIR/internal/." "$PROJECT_DIR/internal/$SOURCE_NAME/" 2>/dev/null || true
+        echo "[OK] internal/ → internal/$SOURCE_NAME/"
+    fi
+
+    if [ -d "$SOURCE_DIR/pkg" ]; then
+        cp -r "$SOURCE_DIR/pkg/." "$PROJECT_DIR/pkg/" 2>/dev/null || true
+        echo "[OK] pkg/ copied"
+    fi
+
+    if [ -d "$SOURCE_DIR/specs" ]; then
+        cp -r "$SOURCE_DIR/specs/." "$PROJECT_DIR/specs/$SOURCE_NAME/" 2>/dev/null || true
+        echo "[OK] specs/ → specs/$SOURCE_NAME/ (旧扁平文件请人工确认后清理)"
+    fi
+
+    if [ -f "$SOURCE_DIR/go.mod" ]; then
+        cp "$SOURCE_DIR/go.mod" "$PROJECT_DIR/go.mod"
+        sed -i "s/^module .*/module $TARGET_NAME/" "$PROJECT_DIR/go.mod" 2>/dev/null || true
+        echo "[OK] go.mod copied (module: $TARGET_NAME)"
+    fi
+    if [ -f "$SOURCE_DIR/go.sum" ]; then
+        cp "$SOURCE_DIR/go.sum" "$PROJECT_DIR/go.sum"
+        echo "[OK] go.sum copied"
+    fi
+    if [ -d "$SOURCE_DIR/vendor" ]; then
+        cp -r "$SOURCE_DIR/vendor" "$PROJECT_DIR/" 2>/dev/null || true
+        echo "[OK] vendor/ copied"
+    fi
+
+    # ---- 3. Copy framework files ----
+    cp "$NIGHTSHIFT_FRAMEWORK/templates/opencode.jsonc" "$PROJECT_DIR/opencode.jsonc" 2>/dev/null || true
+    cp "$NIGHTSHIFT_FRAMEWORK/prompts/main-session.md" "$PROJECT_DIR/.nightshift/prompts/main-session.md" 2>/dev/null || true
+    cp "$NIGHTSHIFT_FRAMEWORK/prompts/code-review-agent.md" "$PROJECT_DIR/.nightshift/prompts/code-review-agent.md" 2>/dev/null || true
+
+    # ---- 4. Generate .nightshift/config ----
+    cat > "$PROJECT_DIR/.nightshift/config" <<'CONFIGEOF'
+# Nightshift runtime configuration
+NIGHTSHIFT_NOTIFY_WEBHOOK=""
+NIGHTSHIFT_NOTIFY_FAILURE_ONLY="true"
+LOCK_TIMEOUT_MINUTES=600
+DAEMON_DEFAULT_MODE=active
+QUALITY_INTERVAL=5
+MAX_PARALLEL_SUBAGENTS=1
+CONFIGEOF
+
+    # ---- 5. Generate .env.example from source or template ----
+    if [ -f "$SOURCE_DIR/.env.example" ]; then
+        cp "$SOURCE_DIR/.env.example" "$PROJECT_DIR/.env.example"
+    else
+        cat > "$PROJECT_DIR/.env.example" <<'ENVEOF'
+DATABASE_URL=postgresql://user:password@localhost:5432/mydb
+REDIS_URL=redis://localhost:6379
+JWT_SECRET=change-me-in-production
+JWT_EXPIRES_IN=24h
+API_KEY=change-me
+PORT=3000
+ENVEOF
+    fi
+
+    # ---- 6. Generate .gitignore ----
+    cat > "$PROJECT_DIR/.gitignore" <<'GITIGNOREEOF'
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+go.work
+node_modules/
+dist/
+build/
+venv/
+.venv/
+__pycache__/
+*.pyc
+target/
+.env
+.env.local
+*.log
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+.nightshift/*.lock
+coverage/
+GITIGNOREEOF
+
+    # ---- 7. Generate NIGHTSHIFT.md with Monorepo metadata ----
+    local src_nightshift="$SOURCE_DIR/NIGHTSHIFT.md"
+    local src_goal="[从 $SOURCE_NAME 迁移而来]"
+    local src_tech=""
+    local src_env=""
+    local src_phase="v0.1 - 项目初始化"
+    local src_constraints=""
+
+    if [ -f "$src_nightshift" ]; then
+        src_goal=$(grep -A1 '总体目标' "$src_nightshift" 2>/dev/null | tail -1 | sed 's/^[# ]*//' || echo "$src_goal")
+        src_phase=$(grep -v '^<!--' "$src_nightshift" 2>/dev/null | grep -v '-->' | grep -E '^v[0-9]|^[^-*#]' | head -1 | sed 's/^[[:space:]]*//' || echo "$src_phase")
+        local tech_block=$(sed -n '/技术栈确认/,/^## /p' "$src_nightshift" 2>/dev/null | grep -v '^## ' | grep -v '^<!--' | grep -v '-->' || echo "")
+        src_tech="${tech_block:- - 后端：Golang\n  - 测试框架：Go 内置 testing + testify\n  - 构建工具：go build}"
+        local env_block=$(sed -n '/运行环境/,/^## /p' "$src_nightshift" 2>/dev/null | grep -v '^## ' | grep -v '^<!--' | grep -v '-->' || echo "")
+        src_env="${env_block:- - 操作系统：Linux（Ubuntu 24.04）\n  - 部署方式：内网服务器\n  - Go 版本：1.22+}"
+        local cons_block=$(sed -n '/特殊约束/,/^## /p' "$src_nightshift" 2>/dev/null | grep -v '^## ' | grep -v '^<!--' | grep -v '-->' || echo "")
+        src_constraints="${cons_block}"
+    fi
+
+    cat > "$PROJECT_DIR/NIGHTSHIFT.md" <<NSEOF
+# 项目：$TARGET_NAME
+
+## 总体目标
+$src_goal
+
+## 技术栈确认
+$src_tech
+
+## 运行环境
+$src_env
+
+## 项目结构
+- 类型：Monorepo（基座 + 衍生）
+- 基座应用：$SOURCE_NAME
+  构建产物：bin/$SOURCE_NAME
+  说明：从 $SOURCE_DIR 迁移的原系统
+
+## 模块归属
+| 路径 | 归属 | 影响范围 |
+|------|------|----------|
+| internal/common/ | 共享 | $SOURCE_NAME |
+| internal/$SOURCE_NAME/ | $SOURCE_NAME | $SOURCE_NAME |
+| cmd/$SOURCE_NAME/ | $SOURCE_NAME | $SOURCE_NAME |
+
+## 当前阶段
+$src_phase
+
+## 初始化步骤
+- [ ] [共享] 分析基座代码，识别可下沉到 internal/common/ 的共享模块
+- [ ] [共享] 创建 Monorepo 通用基础设施（配置、日志、中间件）
+
+## 待办清单
+- [ ] 审查迁移后的目录结构，确认模块归属表
+- [ ] 验证基座应用构建：go build ./cmd/$SOURCE_NAME/
+
+## 质量基线（每轮强制执行）
+- [ ] 所有现有测试通过
+- [ ] 项目构建通过（编译/打包无错误）
+- [ ] lint / typecheck 零错误
+- [ ] 关键路径有测试覆盖
+
+## 特殊约束
+$src_constraints
+
+## 上次中断点
+无
+
+## 最后一轮报告摘要
+[$(date '+%Y-%m-%d')] Monorepo 迁移完成。源项目: $SOURCE_DIR。请检查「项目结构」和「模块归属」section。
+NSEOF
+
+    echo "[OK] NIGHTSHIFT.md generated with Monorepo metadata"
+
+    # ---- 8. Create placeholder README ----
+    cat > "$PROJECT_DIR/README.md" <<READMEEOF
+# $TARGET_NAME
+
+Monorepo 项目，由 Nightshift 从 \`$SOURCE_NAME\` 迁移而来。
+
+## 构建
+
+\`\`\`bash
+# 构建基座
+go build ./cmd/$SOURCE_NAME/
+
+# 构建所有
+go build ./cmd/...
+\`\`\`
+
+## 目录结构
+
+\`\`\`
+cmd/$SOURCE_NAME/       ← 基座应用入口
+internal/common/         ← 共享模块（待填充）
+internal/$SOURCE_NAME/   ← 基座独有模块
+specs/$SOURCE_NAME/      ← 基座 spec
+specs/common/            ← 共享 spec
+\`\`\`
+READMEEOF
+
+    # ---- 9. Git init and initial commit ----
+    cd "$PROJECT_DIR"
+    git init 2>/dev/null || true
+    git branch -M main 2>/dev/null || true
+    git add -A
+    git commit -m "nightshift: migrate from $SOURCE_NAME — Monorepo base setup" 2>/dev/null || true
+    git tag nightshift-monorepo-init 2>/dev/null || true
+    echo "[OK] Git initialized and initial commit created"
+
+    # ---- 10. Log migration in source project ----
+    if [ -f "$SOURCE_DIR/NIGHTSHIFT.md" ]; then
+        local migrate_log="\n- [迁移日志 $(date '+%Y-%m-%d %H:%M')] 已迁移至 Monorepo: $PROJECT_DIR（基座名: $SOURCE_NAME）"
+        echo "$migrate_log" >> "$SOURCE_DIR/NIGHTSHIFT.md" 2>/dev/null || {
+            echo "[WARN] 无法写入源项目迁移日志: $SOURCE_DIR/NIGHTSHIFT.md"
+        }
+    fi
+
+    echo ""
+    echo "=== Monorepo 基座迁移完成 ==="
+    echo "目标: $PROJECT_DIR"
+    echo ""
+    echo "下一步:"
+    echo "  1. cd $PROJECT_DIR"
+    echo "  2. 验证构建: go build ./cmd/$SOURCE_NAME/"
+    echo "  3. 审查 NIGHTSHIFT.md「项目结构」和「模块归属」"
+    echo "  4. 识别可下沉到 internal/common/ 的共享模块"
+    echo "  5. 衍生新应用: nightshift project derive $PROJECT_DIR --app <name> --from $SOURCE_NAME"
+    echo ""
+    echo "Rollback: git reset --hard nightshift-monorepo-init"
+}
+
+# ---- Main: dispatch based on --migrate-from ----
+if [ -n "$MIGRATE_SOURCE" ]; then
+    migrate_from "$MIGRATE_SOURCE"
+    exit 0
+fi
 
 echo "Initializing Nightshift project at: $PROJECT_DIR"
 
