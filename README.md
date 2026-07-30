@@ -143,6 +143,71 @@ Daemon 模式让 opencode 持续工作，人工通过 CLI 随时启停和纠偏�
 - Daemon paused 时持有锁，cron 无法执行 —— 需要通过 stop 释放
 - 如需夜间 cron 自动运行，应在下班前 `nightshift daemon stop`
 
+### 8. Monorepo 模式（基座 + 衍生，可选）
+
+当一个基座项目需要派生出功能相似但模块有差异的新项目时，使用 Monorepo 模式统一管理。
+
+#### 目录约定
+
+```
+my-platform/
+├─ cmd/
+│  ├─ base-app/main.go      ← 基座入口
+│  └─ derived-app/main.go   ← 衍生入口
+├─ internal/
+│  ├─ common/               ← [共享] 两个 app 复用的核心逻辑
+│  ├─ base-app/             ← [基座独有]
+│  └─ derived-app/          ← [衍生独有]
+├─ specs/
+│  ├─ common/               ← 共享 spec
+│  ├─ base-app/             ← 基座 spec
+│  └─ derived-app/          ← 衍生 spec
+└─ NIGHTSHIFT.md            ← 含「项目结构」和「模块归属」section
+```
+
+#### 从已有项目创建 Monorepo
+
+```bash
+# 将已有单应用项目迁移为 Monorepo 基座
+/opt/nightshift/init-project.sh /data/projects/my-platform \
+    --migrate-from /data/projects/base-app
+```
+
+迁移后原 `cmd/server/` → `cmd/base-app/`，`internal/` → `internal/base-app/`，自动生成 NIGHTSHIFT.md 的「项目结构」和「模块归属」。
+
+#### 衍生新应用
+
+```bash
+# 在 Monorepo 中创建衍生应用
+/opt/nightshift/nightshift project derive /data/projects/my-platform \
+    --app derived-app --from base-app
+```
+
+自动创建目录结构，更新 NIGHTSHIFT.md 的元数据，追加待办清单初始化任务。
+
+#### Agent 如何区分共享 vs 独有
+
+NIGHTSHIFT.md 的「模块归属」表：
+
+```markdown
+| 路径 | 归属 | 影响范围 |
+|------|------|----------|
+| internal/common/ | 共享 | base-app + derived-app |
+| internal/base-app/ | base-app | base-app |
+| internal/derived-app/ | derived-app | derived-app |
+```
+
+Agent 修改文件时根据此表决定测试范围：
+- 改了 `internal/common/` → 跑所有 app 的测试
+- 改了 `internal/base-app/` → 只跑 base-app 测试
+
+#### 构建
+
+```bash
+go build ./cmd/base-app/     # 构建单个
+go build ./cmd/...           # 构建全部
+```
+
 ---
 
 ## 日常工作流
@@ -493,3 +558,11 @@ A: opencode 遵循严格的 migration 规则：① 从不修改已提交的 migr
 
 **Q: 支持 Go / Python / Rust 项目吗？**
 A: 支持。opencode 启动时自动检测技术栈（通过 package.json / go.mod / requirements.txt / Cargo.toml），并使用对应的 build/test/lint 命令。
+
+**Q: 内网环境无法联网，Go 依赖怎么管理？**
+A: Nightshift 支持**离线 vendor 模式**。项目存在 `vendor/` 目录时：
+- 所有 `go` 命令自动使用 `-mod=vendor`
+- 禁止 `go get` / `go mod download` / `go mod tidy`
+- 如需新依赖，agent 将包名写入 `.nightshift/deps-needed.txt`
+- 人工在联网环境下载后执行 `go mod vendor` 更新 vendor/ 目录
+- 如果 vendor/ 不存在，agent 会先尝试查找 `vendor-probeX.tar.gz` 或 `.nightshift/deps-needed.txt`，然后才标记任务阻塞

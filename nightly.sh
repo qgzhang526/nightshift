@@ -246,6 +246,29 @@ elif [ -f "$PROJECT_DIR/go.mod" ]; then
             notify "Nightshift 缺少依赖" "有 $DEPS_COUNT 个待下载的依赖包，请导出 .nightshift/deps-needed.txt 后在联网机下载" "warning"
         fi
     fi
+    # Check for Monorepo structure
+    if grep -q 'Monorepo' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null; then
+        log "Pre-flight: Monorepo project detected."
+        APP_COUNT=$(ls -d "$PROJECT_DIR/cmd"/*/main.go 2>/dev/null | wc -l || echo "0")
+        if [ "$APP_COUNT" -ge 2 ]; then
+            log "Pre-flight: $APP_COUNT apps found under cmd/"
+            # Verify all main.go compile
+            if command -v go &>/dev/null; then
+                for app_main in "$PROJECT_DIR/cmd"/*/main.go; do
+                    app_dir=$(dirname "$app_main")
+                    app_name=$(basename "$app_dir")
+                    if ( cd "$PROJECT_DIR" && go build -o /dev/null "./$app_dir" 2>/dev/null ); then
+                        log "Pre-flight: $app_name build OK"
+                    else
+                        log "WARNING: $app_name build failed"
+                        PREFLIGHT_ISSUES="${PREFLIGHT_ISSUES}app $app_name 构建失败; "
+                    fi
+                done
+            fi
+        else
+            log "Pre-flight: Monorepo declared but only $APP_COUNT main.go found. Agent will handle."
+        fi
+    fi
 elif [ -f "$PROJECT_DIR/requirements.txt" ] || [ -f "$PROJECT_DIR/pyproject.toml" ]; then
     log "Pre-flight: Python project detected."
     if [ ! -d "$PROJECT_DIR/.venv" ] && [ ! -d "$PROJECT_DIR/venv" ]; then

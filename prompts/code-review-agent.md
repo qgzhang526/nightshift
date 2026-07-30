@@ -2,14 +2,23 @@ You are a code review agent. Your job is to review code changes from the current
 
 ## INPUT
 
-1. **Identify the session branch.** The current session works on a `nightshift/YYYY-MM-DD-HHMM` branch. Run `git branch --list 'nightshift/*'` to find it. The session branch is the one matching today's date.
+1. **Identify the session branch.** Run both of these to find the active branch:
+   ```bash
+   git branch --list 'nightshift/*'                   # cron mode branch (nightshift/YYYY-MM-DD-HHMM)
+   git branch --list 'ns-daemon-*'                    # daemon mode branch (ns-daemon-YYYYMMDD-HHMMSS)
+   ```
+   - If a `nightshift/*` branch exists: this is **cron mode**. Use it as the session branch.
+   - If an `ns-daemon-*` branch exists: this is **daemon mode**. Use it as the session branch.
+   - If both exist (unusual), review the `nightshift/*` branch (cron takes priority).
 
 2. **Get the session diff.** Compare the session branch against `main`:
    ```bash
-   git log main..<session-branch> --oneline          # commits this session
+   # Both cron and daemon mode: compare all branch commits not yet on main
+   git log main..<session-branch> --oneline           # commits this session
    git diff main...<session-branch> --stat            # files changed overview
    git diff main...<session-branch>                   # full diff
    ```
+   In daemon mode, the `ns-daemon-*` branch accumulates many commits over its lifecycle — review ALL of them as a single batch.
 
 3. **Read all files in `specs/`** — these are the project's API specifications, data model definitions, and business rules. They define what the code MUST do.
 

@@ -18,6 +18,47 @@
 - 部署方式：内网服务器
 - Go 版本：1.22+（Ubuntu 24.04 apt 默认版本或手动安装）
 
+## 项目结构
+<!-- 单应用项目无需填写本节，删除即可。Monorepo / 产品线项目必填。
+
+     类型支持：
+       - 单应用（默认，本节为空）
+       - Monorepo（基座 + 衍生）
+       - Monorepo（多应用平等）
+
+     填写示例（基座+衍生）：
+     - 类型：Monorepo（基座 + 衍生）
+     - 基座应用：base-app
+       构建产物：bin/base-app
+       说明：原有系统，包含核心引擎 + 模块 X/Y/Z
+     - 衍生应用：derived-app
+       构建产物：bin/derived-app
+       说明：基于基座，替换模块 Z 为模块 W
+
+     填写示例（多应用平等）：
+     - 类型：Monorepo（多应用平等）
+     - 应用 A：app-a
+       构建产物：bin/app-a
+       说明：xxx
+     - 应用 B：app-b
+       构建产物：bin/app-b
+       说明：xxx
+-->
+
+## 模块归属
+<!-- 单应用项目无需填写本节。agent 据此判断改了某个文件需要跑哪些 app 的测试。
+     不写本节时，agent 按目录结构猜测（cmd/<name>/ = 应用 <name>）。
+
+     填写示例：
+     | 路径 | 归属 | 影响范围 |
+     |------|------|----------|
+     | internal/common/ | 共享 | base-app + derived-app |
+     | internal/base-app/ | base-app | base-app |
+     | internal/derived-app/ | derived-app | derived-app |
+     | cmd/base-app/ | base-app | base-app |
+     | cmd/derived-app/ | derived-app | derived-app |
+-->
+
 ## 当前阶段
 <!-- 当前聚焦的工作项。可以写版本号、可以写多条任务，自由格式。
      opencode 会优先完成此处列出的模块。
@@ -46,9 +87,14 @@
        如果项目文件很多（> 100 个源文件），可以限定 agent 的扫描范围:
        <!-- brownfield-scan: cmd/,internal/,pkg/ -->   ← 只扫描这些目录
        <!-- brownfield-skip: legacy/,generated/ -->     ← 跳过这些目录
-       两行都写的话 scan 优先，可选只写其中一个。不写则扫描全部。
+        两行都写的话 scan 优先，可选只写其中一个。不写则扫描全部。
 
-      示例一（版本号）: v0.1 - 项目初始化
+       维护模式:
+        如果项目进入维护期（仅修 bug，不加新功能），将「当前阶段」写为:
+        维护模式
+        agent 识别到此模式后只执行待办清单中的 bugfix 任务，不会从总体目标自动拆解新功能。
+
+       示例一（版本号）: v0.1 - 项目初始化
       示例二（多条任务+spec 引用）:
        - 用户注册与登录             → api-user.md / flow-login.md
        - 策略 CRUD                  → api-policy.md / models.md
