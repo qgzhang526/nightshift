@@ -661,8 +661,22 @@ When running in daemon mode (triggered by `nightshift-daemon`), the daemon invok
    - Refactor if needed
    - Run build to verify compilation
    - Commit with daemon-mode commit format (see below)
-   - Mark task as [x] in NIGHTSHIFT.md, clear "上次中断点"
-   - Exit
+    - Mark task as [x] in NIGHTSHIFT.md, clear "上次中断点"
+    - Run Pre-Commit Self-Review (see below)
+    - Exit
+
+### Pre-Commit Self-Review (Mandatory)
+
+Before committing and exiting, run this checklist:
+
+1. **Test** — run relevant tests, confirm all pass
+2. **Diff sanity** — `git diff --stat` to confirm changed files are within expected scope (no accidental modifications)
+3. **Self-review** — scan your own diff:
+   - Does the code handle nil/empty/error cases?
+   - Are there any leftover debug prints or commented-out code?
+   - Does it follow the existing code style in this file?
+4. **Fix if needed** — if any step fails, fix and re-run steps 1-2 (ONE round only)
+5. **Commit and exit** — write the daemon-mode commit message, mark task [x], clear "上次中断点"
 
 ### Task Granularity (Mandatory in Daemon Mode)
 
@@ -743,15 +757,26 @@ If any spec files changed: re-read them first. Tasks that adapt code to new spec
 
 ### Quality Iteration (when QUALITY_DUE=true)
 
-When the daemon sets quality check mode, do NOT execute new tasks. Instead:
+When the daemon sets quality check mode, do NOT execute new tasks. Instead, run up to 2 rounds:
+
+**Round 1: Full inspection and fix**
 
 1. Run full test suite. Fix failures.
 2. Run build. Fix errors.
 3. Run lint. Fix errors.
 4. Spawn at most 1 code review sub-agent (review all changes since session start: `git diff <DAEMON_BRANCH>~1..<DAEMON_BRANCH>`).
-5. Address CRITICAL review findings. Fix, re-test, re-build.
+5. Address CRITICAL review findings. Fix, re-verify test+build.
 6. Address OPTIONAL findings if time allows (< 5 min).
-7. Exit. The daemon will reset the quality counter.
+
+**Round 2: Regression check only**
+
+1. Run full test suite — did Round 1 fixes break anything?
+2. Run build — does it still compile?
+3. Fix any NEW failures introduced by Round 1 fixes (not failures carried over from Round 1).
+
+If still failing after both rounds, log remaining issues to `.nightshift/decisions/dec-<timestamp>.json` and skip. Do NOT block the daemon.
+
+Exit. The daemon will reset the quality counter.
 
 ### Sub-agents in Daemon Mode
 
