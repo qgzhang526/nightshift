@@ -410,6 +410,15 @@ Policy 1 ──── N LogRecord
   }
   ```
 
+### 安全边界（重要：黑名单的局限性）
+- Shell 命令黑名单只是**第一道防线，本质可绕过**（如 `rm -rf .`、`find . -delete`、`sh -c 'rm -rf /'` 等变体）。模板已扩充黑名单覆盖常见自毁命令与 `git push --force`。
+- 真正的防线是**分层防护**：`external_directory: "deny"`（目录锁）＋ 黑名单 ＋ prompt 硬约束 ＋ `.git` 安全快照。
+- 每次会话开始时会生成 `.nightshift/safety.bundle`（`git bundle --all`），即使 agent 误删 `.git`，历史与回滚点仍可恢复：
+  ```bash
+  git clone .nightshift/safety.bundle /tmp/recover
+  cd /tmp/recover && git checkout -b main
+  ```
+
 ### 并发保护
 - 每个项目使用 `flock` 文件锁，同一项目不会有两个会话同时运行
 - 不同项目可以并行运行，互不干扰
@@ -491,11 +500,12 @@ git stash pop stash@{0}           # 恢复
 ├── opencode.jsonc                  ← opencode 项目配置（AI 提供商等）
 ├── .env.example                    ← 环境变量模板
 ├── .env                            ← 环境变量（gitignored）
-├── .nightshift/
-│   ├── commands/                    ← Daemon: CLI 命令队列
-│   ├── commands/processed/          ← Daemon: 已处理命令存档
-│   ├── decisions/                   ← Daemon: agent 决策日志
-│   ├── status.json                  ← Daemon: 运行状态
+├── .nightshift/                    ← 运行时状态（大部分已 gitignore）
+│   ├── commands/                    ← Daemon: CLI 命令队列（gitignored）
+│   ├── commands/processed/          ← Daemon: 已处理命令存档（gitignored）
+│   ├── decisions/                   ← Daemon: agent 决策日志（gitignored，可用 nightshift decisions 查看）
+│   ├── status.json                  ← Daemon: 运行状态（gitignored）
+│   ├── safety.bundle                ← .git 安全快照（gitignored，用于灾难恢复）
 │   ├── daemon.lock                  ← Daemon: 进程锁
 │   ├── prompts/                    ← 运行时 prompt（自动同步）
 │   ├── config                      ← 运行时配置（通知 webhook 等，gitignored）

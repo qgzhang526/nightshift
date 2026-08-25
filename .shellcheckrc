@@ -1,0 +1,6 @@
+# Nightshift shellcheck configuration
+# Target: bash on Linux (Ubuntu 24.04). Scripts use bash-specific features
+# (arrays, &>, readlink -f) and are never sourced, so source-following checks
+# are disabled.
+
+disable=SC1090,SC1091

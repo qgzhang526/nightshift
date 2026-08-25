@@ -165,6 +165,12 @@ target/
 *.swp
 *.swo
 .nightshift/*.lock
+.nightshift/config
+.nightshift/*.log
+.nightshift/status.json
+.nightshift/safety.bundle
+.nightshift/commands/
+.nightshift/decisions/
 coverage/
 GITIGNOREEOF
 
@@ -463,6 +469,12 @@ target/
 
 # Nightshift
 .nightshift/*.lock
+.nightshift/config
+.nightshift/*.log
+.nightshift/status.json
+.nightshift/safety.bundle
+.nightshift/commands/
+.nightshift/decisions/
 coverage/
 GITIGNORE
 

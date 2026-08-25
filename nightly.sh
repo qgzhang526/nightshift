@@ -181,6 +181,16 @@ if [ -d "$PROJECT_DIR/.git" ]; then
     fi
 fi
 
+# ---- Step 3b: Safety snapshot of .git (recoverable even if agent deletes .git) ----
+if [ -d "$PROJECT_DIR/.git" ]; then
+    if ( cd "$PROJECT_DIR" && git bundle create "$PROJECT_DIR/.nightshift/safety.bundle" --all 2>/dev/null ); then
+        log "Safety git bundle created: .nightshift/safety.bundle"
+        log "Recover with: git clone .nightshift/safety.bundle /tmp/recover && cd /tmp/recover && git checkout -b <branch>"
+    else
+        log "Note: Could not create safety git bundle (best-effort, continuing)."
+    fi
+fi
+
 # ---- Step 4: Pre-flight environment checks ----
 log "Running pre-flight environment checks..."
 
@@ -231,12 +241,12 @@ elif [ -f "$PROJECT_DIR/go.mod" ]; then
             log "WARNING: vendor/modules.txt missing. Run 'go mod vendor' on the online machine."
         fi
     else
-        log "Pre-flight: No vendor/ directory. Running go mod download (online mode)..."
-        ( cd "$PROJECT_DIR" && go mod download 2>&1 | tee -a "$LOG_FILE" ) || {
-            log "WARNING: go mod download failed. This is expected in offline environments — ensure vendor/ is present."
+        log "Pre-flight: No vendor/ directory. Attempting best-effort 'go mod download' (online mode, 120s timeout)..."
+        ( cd "$PROJECT_DIR" && timeout 120 go mod download 2>&1 | tee -a "$LOG_FILE" ) || {
+            log "WARNING: go mod download failed or timed out. Expected in offline environments — ensure vendor/ is present."
             PREFLIGHT_ISSUES="${PREFLIGHT_ISSUES}go mod download 失败; "
         }
-        log "go mod download completed."
+        log "go mod download check done (best-effort)."
     fi
     # Check for pending dependency requests
     if [ -f "$PROJECT_DIR/.nightshift/deps-needed.txt" ]; then

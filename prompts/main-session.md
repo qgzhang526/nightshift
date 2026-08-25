@@ -120,7 +120,7 @@ Before doing anything else, you MUST understand the current project state:
 
    **6c. General vendor rules.**
    - You are in OFFLINE MODE. All Go commands MUST use `-mod=vendor`.
-   - **NEVER run** `go get`, `go mod download`, `go mod tidy`, or any command that would try to contact the internet — even if `vendor/` does not exist. The internet is unreachable in this environment.
+   - **NEVER run** `go get` or `go mod tidy` — they modify go.mod/go.sum and may contact the internet. `go mod download` is only ever run by the shell's best-effort preflight (with a timeout); do not run it yourself and do not rely on it.
    - If `vendor/` does not exist, check alternative sources BEFORE writing any code:
      1. Check for `vendor-probeX.tar.gz` in the project root or `.nightshift/` directory
      2. Check `.nightshift/deps-needed.txt` — if it exists, remind human to download dependencies
@@ -614,6 +614,8 @@ When running in daemon mode (triggered by `nightshift-daemon`), the daemon invok
 
 2. **Check for quality flag.** If the daemon sets `QUALITY_DUE=true` in your session info, skip task execution and go to the QUALITY ITERATION section below.
 
+2b. **Check for stop-new-tasks flag.** If `Stop new tasks: true` is set in DAEMON SESSION INFO, do NOT start any new task — go to the QUALITY ITERATION section and prepare to wrap up.
+
 3. **Decide what to do:**
 
     **Priority — Check for ROLLBACK instruction.** If NIGHTSHIFT.md "当前阶段" contains an item
@@ -648,7 +650,9 @@ When running in daemon mode (triggered by `nightshift-daemon`), the daemon invok
         not, decompose for app B first. This prevents one app from dominating the daemon's attention.
 
    If "待办清单" is empty AND "当前阶段" is complete AND mode is "idle":
-     → Mark "当前阶段" as done in NIGHTSHIFT.md. Write status: complete. Exit (daemon will go idle).
+     → Append a line `- [阶段完成] <说明>` to the "当前阶段" section of NIGHTSHIFT.md.
+       This exact `[阶段完成]` token is how the daemon detects phase completion.
+       Exit (daemon will go idle).
 
    If NIGHTSHIFT.md "上次中断点" is non-empty:
      → This task was interrupted. Resume or clean up. See CRASH RECOVERY (same as cron mode).

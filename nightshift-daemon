@@ -35,7 +35,7 @@ done
 # ---- Logging ----
 DAEMON_LOG="$PROJECT_DIR/.nightshift/daemon.log"
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] "$*" | tee -a "$DAEMON_LOG"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')]" "$*" | tee -a "$DAEMON_LOG"
 }
 
 # ---- Config loading ----
@@ -100,6 +100,40 @@ print(json.dumps({
     # Fallback: simple echo (python3 not available)
     echo "{\"project\":\"$(basename "$PROJECT_DIR")\",\"state\":\"$state\",\"mode\":\"$DAEMON_MODE\",\"progress\":{\"tasks_completed\":$tasks_completed,\"tasks_total\":$tasks_total},\"last_updated\":\"$updated_iso\"}" > "$STATUS_FILE"
 }
+}
+
+# json_get <file> <key> — safely read a string field from a JSON file.
+json_get() {
+    local file="$1" key="$2"
+    python3 - "$file" "$key" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+    print(d.get(sys.argv[2], ""))
+except Exception:
+    print("")
+PY
+}
+
+# read_task_state — derive current task and progress from NIGHTSHIFT.md,
+# which is the single source of truth the agent keeps updated.
+read_task_state() {
+    CURRENT_TASK_NAME=""
+    CURRENT_TASK_STEP=""
+    TASKS_TOTAL=0
+    TASKS_COMPLETED=0
+    local ns_file="$PROJECT_DIR/NIGHTSHIFT.md"
+    [ -f "$ns_file" ] || return 0
+
+    local interrupt todo
+    interrupt=$(sed -n '/## 上次中断点/,/^## /p' "$ns_file" 2>/dev/null || true)
+    CURRENT_TASK_NAME=$(printf '%s' "$interrupt" | grep -m1 -E '^-\s*任务[:：]' | sed -E 's/^-\s*任务[:：]\s*//' | tr -d '\r' | xargs 2>/dev/null || true)
+    CURRENT_TASK_STEP=$(printf '%s' "$interrupt" | grep -m1 -E '^-\s*步骤[:：]' | sed -E 's/^-\s*步骤[:：]\s*//' | tr -d '\r' | xargs 2>/dev/null || true)
+
+    todo=$(sed -n '/## 待办清单/,/^## /p' "$ns_file" 2>/dev/null || true)
+    TASKS_TOTAL=$(printf '%s' "$todo" | grep -cE '^\s*- \[[ xX]\]' || true)
+    TASKS_COMPLETED=$(printf '%s' "$todo" | grep -cE '^\s*- \[[xX]\]' || true)
 }
 
 # ---- Pre-flight checks ----
@@ -183,7 +217,8 @@ create_session_branch() {
     fi
     cd "$PROJECT_DIR"
     if [ -f "$STATUS_FILE" ]; then
-        PREV_STATE=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$STATUS_FILE" 2>/dev/null || echo "running")
+        PREV_STATE=$(json_get "$STATUS_FILE" state)
+        [ -n "$PREV_STATE" ] || PREV_STATE="running"
         if [ "$PREV_STATE" = "paused" ]; then
             DAEMON_STATE="paused"
             log "Resuming daemon in PAUSED state (from previous run). Send 'resume' to continue."
@@ -205,8 +240,8 @@ process_commands() {
 
     while IFS= read -r f; do
         [ -f "$f" ] || continue
-        local cmd
-        cmd=$(grep -oP '"command"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "")
+        local cmd msg tag
+        cmd=$(json_get "$f" command)
         log "Processing command: $cmd ($(basename "$f"))"
 
         case "$cmd" in
@@ -227,8 +262,7 @@ process_commands() {
                 fi
                 ;;
             adjust)
-                local msg
-                msg=$(grep -oP '"message"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "")
+                msg=$(json_get "$f" message)
                 if [ -n "$msg" ]; then
                     local adjust_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] $msg"
                     if [ -f "$PROJECT_DIR/NIGHTSHIFT.md" ]; then
@@ -236,6 +270,17 @@ process_commands() {
                         echo "$adjust_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
                     fi
                     log "Adjust command appended to NIGHTSHIFT.md: $msg"
+                fi
+                ;;
+            rollback)
+                tag=$(json_get "$f" tag)
+                if [ -n "$tag" ]; then
+                    local rollback_line="- [人工指令 $(date '+%Y-%m-%d %H:%M')] ROLLBACK: 回滚到 tag $tag，撤销该 tag 之后的所有提交。重置待办清单，从回滚点重新拆解任务。"
+                    if [ -f "$PROJECT_DIR/NIGHTSHIFT.md" ]; then
+                        echo "" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                        echo "$rollback_line" >> "$PROJECT_DIR/NIGHTSHIFT.md"
+                    fi
+                    log "Rollback command appended to NIGHTSHIFT.md: tag $tag"
                 fi
                 ;;
         esac
@@ -261,6 +306,7 @@ You are running in daemon mode. For detailed instructions, see the `## DAEMON MO
 
 - **Mode:** $DAEMON_MODE
 - **Quality check due:** $quality_due
+- **Stop new tasks:** $STOP_NEW_TASKS
 - **Session branch:** $DAEMON_BRANCH
 - **Session ID:** $DAEMON_ID
 - **Max parallel sub-agents:** $MAX_PARALLEL_SUBAGENTS
@@ -347,7 +393,7 @@ $(cat "$STATUS_FILE" 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "Sta
 
 ## Recent Decisions
 $(ls -1t "$PROJECT_DIR/.nightshift/decisions/" 2>/dev/null | head -5 | while read -r f; do
-    echo "- $(basename "$f"): $(grep -oP '"summary"\s*:\s*"\K[^"]+' "$PROJECT_DIR/.nightshift/decisions/$f" 2>/dev/null || echo "?")"
+    echo "- $(basename "$f"): $(json_get "$PROJECT_DIR/.nightshift/decisions/$f" summary)"
 done)
 REPORTEOF
         log "Report generated: $REPORT_FILE"
@@ -375,13 +421,13 @@ acquire_lock
 crash_recovery
 create_session_branch
 
-TASKS_COMPLETED=0
-TASKS_TOTAL=0
 TASKS_SINCE_QUALITY=0
 ERRORS=0
 DAEMON_STATE="${DAEMON_STATE:-running}"
+STOP_NEW_TASKS="false"
 
-write_status "$DAEMON_STATE" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+read_task_state
+write_status "$DAEMON_STATE" "$CURRENT_TASK_NAME" "$CURRENT_TASK_STEP" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
 
 # ---- Main Loop ----
 while true; do
@@ -409,6 +455,7 @@ while true; do
             ;;
     esac
 
+    STOP_NEW_TASKS="false"
     if [ -n "$TIME_BUDGET_MINUTES" ]; then
         ELAPSED=$(( ($(date +%s) - START_TIME) / 60 ))
         TIME_BUDGET_REMAINING=$(( TIME_BUDGET_MINUTES - ELAPSED ))
@@ -416,6 +463,9 @@ while true; do
             log "Time budget exhausted. Stopping."
             DAEMON_STATE="stopping"
             continue
+        elif [ "$TIME_BUDGET_REMAINING" -lt 30 ]; then
+            STOP_NEW_TASKS="true"
+            log "Time budget low (${TIME_BUDGET_REMAINING}min left). Asking agent to stop starting new tasks."
         fi
     else
         TIME_BUDGET_REMAINING=""
@@ -446,17 +496,16 @@ DECEOF
         TASKS_SINCE_QUALITY=0
     else
         TASKS_SINCE_QUALITY=$((TASKS_SINCE_QUALITY + 1))
-        TASKS_COMPLETED=$((TASKS_COMPLETED + 1))
-        TASKS_TOTAL=$((TASKS_TOTAL + 1))
     fi
 
-    write_status "$DAEMON_STATE" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+    read_task_state
+    write_status "$DAEMON_STATE" "$CURRENT_TASK_NAME" "$CURRENT_TASK_STEP" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
 
     if [ "$DAEMON_MODE" = "idle" ]; then
-        if grep -q '当前阶段.*完成' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null; then
+        if grep -q '\[阶段完成\]' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null; then
             DAEMON_STATE="idle"
             log "Phase complete (idle mode). Waiting for human input."
-            write_status "idle" "" "" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
+            write_status "idle" "$CURRENT_TASK_NAME" "$CURRENT_TASK_STEP" "$TASKS_COMPLETED" "$TASKS_TOTAL" "$TASKS_SINCE_QUALITY" "$ERRORS"
         fi
     fi
 

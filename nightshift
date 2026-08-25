@@ -42,8 +42,29 @@ EOF
 [ $# -lt 2 ] && usage
 
 COMMAND="$1"
-PROJECT_DIR="$2"
-shift 2
+shift
+
+# Compound commands (daemon <sub>, project <sub>) take a subcommand token
+# before the project dir; single commands take the project dir directly.
+# Examples:
+#   nightshift daemon start <dir> ...   -> SUB=start,   PROJECT_DIR=<dir>
+#   nightshift project derive <dir> ... -> SUB=derive,  PROJECT_DIR=<dir>
+#   nightshift status <dir> ...         -> PROJECT_DIR=<dir>
+case "$COMMAND" in
+    daemon|project)
+        SUB="${1:-}"
+        PROJECT_DIR="${2:-}"
+        shift 2 2>/dev/null || true
+        ;;
+    *)
+        PROJECT_DIR="${1:-}"
+        shift
+        ;;
+esac
+
+if [ -z "$PROJECT_DIR" ]; then
+    usage
+fi
 
 write_command() {
     local cmd="$1"
@@ -68,8 +89,8 @@ print(json.dumps({'command':'adjust','timestamp':sys.argv[1],'message':sys.argv[
             local tag="$2"
             python3 -c "
 import json, sys
-print(json.dumps({'command':'adjust','timestamp':sys.argv[1],'message':sys.argv[2]}))
-" "$timestamp" "ROLLBACK: 回滚到 tag $tag，撤销该 tag 之后的所有提交。重置待办清单，从回滚点重新拆解任务。" > "$cmdfile"
+print(json.dumps({'command':'rollback','timestamp':sys.argv[1],'tag':sys.argv[2]}))
+" "$timestamp" "$tag" > "$cmdfile"
             ;;
     esac
     echo "已发送 $cmd 命令到 $PROJECT_DIR"
@@ -94,21 +115,25 @@ show_status() {
         return
     fi
 
-    local state task_name task_step completed total elapsed errors
-    state=$(grep -oP '"state"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "未知")
-    task_name=$(grep -oP '"name"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "-")
-    task_step=$(grep -oP '"step"\s*:\s*"\K[^"]+' "$status_file" 2>/dev/null || echo "-")
-    completed=$(grep -oP '"tasks_completed"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
-    total=$(grep -oP '"tasks_total"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
-    elapsed=$(grep -oP '"elapsed_minutes"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
-    errors=$(grep -oP '"errors"\s*:\s*\K\d+' "$status_file" 2>/dev/null || echo "0")
+    python3 - "$status_file" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+except Exception:
+    print("状态: 无法解析 status.json")
+    sys.exit(0)
 
-    echo "状态:     $state"
-    echo "当前任务: $task_name"
-    echo "  步骤:   $task_step"
-    echo "进度:     $completed/$total 任务完成"
-    echo "耗时:     ${elapsed} 分钟"
-    echo "错误:     $errors"
+task = d.get("current_task") or {}
+print("状态:     " + str(d.get("state", "未知")))
+print("当前任务: " + str(task.get("name") or "-"))
+print("  步骤:   " + str(task.get("step") or "-"))
+p = d.get("progress") or {}
+print("进度:     %s/%s 任务完成" % (p.get("tasks_completed", 0), p.get("tasks_total", 0)))
+s = d.get("session") or {}
+print("耗时:     %s 分钟" % s.get("elapsed_minutes", 0))
+print("错误:     %s" % p.get("errors", 0))
+PY
 }
 
 show_decisions() {
@@ -128,18 +153,44 @@ show_decisions() {
     done
 
     ls -1t "$dec_dir"/dec-*.json 2>/dev/null | head -n "$limit" | while read -r f; do
-        local id dtype summary
-        id=$(grep -oP '"id"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || basename "$f")
-        dtype=$(grep -oP '"type"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "?")
-        summary=$(grep -oP '"summary"\s*:\s*"\K[^"]+' "$f" 2>/dev/null || echo "无摘要")
-        printf "  %-30s %-20s %s\n" "$id" "$dtype" "$summary"
+        python3 - "$f" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        d = json.load(fh)
+    ident = d.get("id") or sys.argv[1].split("/")[-1]
+    dtype = d.get("type") or "?"
+    summary = d.get("summary") or "无摘要"
+    print("  %-30s %-20s %s" % (ident, dtype, summary))
+except Exception:
+    print("  %-30s %-20s %s" % (sys.argv[1].split("/")[-1], "?", "无法解析"))
+PY
     done
+}
+
+# insert_line <file> <lineno> <text> [after|before]
+# Insert multi-line text at a 1-based line position. Uses python3 (already a
+# framework dependency) so embedded newlines and special characters are safe.
+insert_line() {
+    local file="$1" lineno="$2" text="$3" mode="${4:-after}"
+    [ -f "$file" ] || return 0
+    python3 - "$file" "$lineno" "$text" "$mode" <<'PY'
+import sys
+path, lineno, text, mode = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+with open(path, encoding="utf-8") as f:
+    lines = f.readlines()
+idx = lineno if mode == "after" else lineno - 1
+if 0 <= idx <= len(lines):
+    if not text.endswith("\n"):
+        text += "\n"
+    lines.insert(idx, text)
+    with open(path, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+PY
 }
 
 case "$COMMAND" in
     daemon)
-        SUB="${1:-}"
-        shift 2>/dev/null || true
         case "$SUB" in
             start)
                 if daemon_alive; then
@@ -199,12 +250,10 @@ case "$COMMAND" in
         write_command adjust "$*"
         ;;
     project)
-        SUB="${1:-}"
-        shift 2>/dev/null || true
         case "$SUB" in
             derive)
-                local app_name=""
-                local base_app=""
+                app_name=""
+                base_app=""
                 while [ $# -gt 0 ]; do
                     case "$1" in
                         --app) app_name="$2"; shift 2 ;;
@@ -226,7 +275,6 @@ case "$COMMAND" in
                     exit 1
                 fi
                 # Discover existing apps
-                local existing_apps
                 existing_apps=$(grep -oP 'cmd/\K[^/]+' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | grep -v '^$' | sort -u || echo "")
                 if [ -z "$base_app" ]; then
                     base_app=$(echo "$existing_apps" | head -1)
@@ -274,48 +322,37 @@ GOEOF
 SPECEOF
 
                 # Update NIGHTSHIFT.md: add app entry in 项目结构
-                local section_line
                 section_line=$(grep -n '## 项目结构' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
                 if [ -n "$section_line" ]; then
-                    local insert_line=$((section_line + 8))
-                    local entry="\n- 衍生应用：$app_name\n  构建产物：bin/$app_name\n  说明：基于 $base_app 衍生"
-                    sed -i "${insert_line}a\\$entry" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
-                        echo "$entry" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                    }
+                    insert_line=$((section_line + 8))
+                    entry=$(printf '%s\n' "- 衍生应用：${app_name}" "  构建产物：bin/${app_name}" "  说明：基于 ${base_app} 衍生")
+                    insert_line "$PROJECT_DIR/NIGHTSHIFT.md" "$insert_line" "$entry" after
                 fi
 
                 # Update NIGHTSHIFT.md: add rows in 模块归属 table
-                local table_line
                 table_line=$(grep -n '## 模块归属' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
                 if [ -n "$table_line" ]; then
-                    local end_line=$((table_line + 1))
+                    end_line=$((table_line + 1))
                     # Find end of table section (next ## header)
-                    local next_section
                     next_section=$(tail -n +"$end_line" "$PROJECT_DIR/NIGHTSHIFT.md" | grep -n '^## ' | head -1 | cut -d: -f1 || echo "")
                     if [ -n "$next_section" ]; then
                         end_line=$((table_line + next_section - 1))
                     else
                         end_line=$(wc -l < "$PROJECT_DIR/NIGHTSHIFT.md")
                     fi
-                    local insert_before=$end_line
-                    local new_rows="| internal/$app_name/ | $app_name | $app_name |\n| cmd/$app_name/ | $app_name | $app_name |"
-                    sed -i "${insert_before}i\\$new_rows" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
-                        echo "$new_rows" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                    }
+                    insert_before=$end_line
+                    new_rows=$(printf '%s\n' "| internal/${app_name}/ | ${app_name} | ${app_name} |" "| cmd/${app_name}/ | ${app_name} | ${app_name} |")
+                    insert_line "$PROJECT_DIR/NIGHTSHIFT.md" "$insert_before" "$new_rows" before
                 fi
 
                 # Append init tasks to 待办清单
-                local todo_line
                 todo_line=$(grep -n '## 待办清单' "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null | head -1 | cut -d: -f1 || echo "")
                 if [ -n "$todo_line" ]; then
-                    local init_task1="- [ ] [$app_name] 分析基座代码，确定共享模块与独有模块边界"
-                    local init_task2="- [ ] [$app_name] 实现 $app_name 独有功能模块"
-                    local init_task3="- [ ] [$app_name] 编写 $app_name 独有 spec（specs/$app_name/）"
-                    sed -i "${todo_line}a\\$init_task1\n$init_task2\n$init_task3" "$PROJECT_DIR/NIGHTSHIFT.md" 2>/dev/null || {
-                        echo "$init_task1" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                        echo "$init_task2" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                        echo "$init_task3" >> "$PROJECT_DIR/NIGHTSHIFT.md"
-                    }
+                    init_task1="- [ ] [$app_name] 分析基座代码，确定共享模块与独有模块边界"
+                    init_task2="- [ ] [$app_name] 实现 $app_name 独有功能模块"
+                    init_task3="- [ ] [$app_name] 编写 $app_name 独有 spec（specs/$app_name/）"
+                    init_tasks=$(printf '%s\n' "$init_task1" "$init_task2" "$init_task3")
+                    insert_line "$PROJECT_DIR/NIGHTSHIFT.md" "$todo_line" "$init_tasks" after
                 fi
 
                 echo ""

@@ -53,12 +53,23 @@
     },
 
     // Shell 命令：默认允许，禁止危险命令
+    // 注意：黑名单本质可绕过，仅作为第一道防线，配合 external_directory 与 git bundle 快照使用。
     "bash": {
       "*": "allow",
       "rm -rf /*": "deny",
       "rm -rf /": "deny",
       "rm -rf ~/*": "deny",
       "rm -rf ~": "deny",
+      "rm -rf .": "deny",
+      "rm -rf *": "deny",
+      "rm -rf ./*": "deny",
+      "rm -fr *": "deny",
+      "find * -delete": "deny",
+      "find / -delete": "deny",
+      "git push --force*": "deny",
+      "git push -f": "deny",
+      "git push origin --delete*": "deny",
+      "git branch -D*": "deny",
       "sudo *": "deny",
       "su *": "deny",
       "chmod -R /*": "deny",
