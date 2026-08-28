@@ -16,17 +16,20 @@ jobs:
 
       - name: Syntax check (bash -n)
         run: |
-          for f in nightly.sh nightshift nightshift-daemon init-project.sh tests/smoke.sh; do
+          for f in nightly.sh nightshift nightshift-daemon init-project.sh agents/*.sh tests/smoke.sh tests/trial.sh; do
             echo "== $f =="
             bash -n "$f"
           done
 
       - name: ShellCheck (errors are blocking)
-        run: shellcheck --severity=error nightly.sh nightshift nightshift-daemon init-project.sh tests/smoke.sh
+        run: shellcheck --severity=error nightly.sh nightshift nightshift-daemon init-project.sh agents/*.sh tests/smoke.sh tests/trial.sh
 
       - name: ShellCheck (warnings, non-blocking)
         continue-on-error: true
-        run: shellcheck --severity=warning nightly.sh nightshift nightshift-daemon init-project.sh tests/smoke.sh || true
+        run: shellcheck --severity=warning nightly.sh nightshift nightshift-daemon init-project.sh agents/*.sh tests/smoke.sh tests/trial.sh || true
 
       - name: Smoke tests
         run: bash tests/smoke.sh
+
+      - name: Controlled trial (seed project + mock agent)
+        run: bash tests/trial.sh

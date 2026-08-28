@@ -2,19 +2,20 @@ schema: spec-driven
 
 # Project context (optional)
 # This is shown to AI when creating artifacts.
-# Add your tech stack, conventions, style guides, domain knowledge, etc.
-# Example:
-#   context: |
-#     Tech stack: TypeScript, React, Node.js
-#     We use conventional commits
-#     Domain: e-commerce platform
+context: |
+  Nightshift 是一套 bash + prompt 实现的「AI 编码代理闲时自主开发框架」。
+  技术栈：Bash 5 + Markdown prompt + python3(JSON) + flock/git/timeout。
+  约定：conventional commits；daemon commit 三字段 Decision/Files/Next。
+  进化规则见 EVOLUTION.md：一次进化一个关注点，必须过四道门禁
+  （隔离分支 → 自动验证 → 人工审批 → 回滚 tag），禁区为门禁脚本与 EVOLUTION.md 自身。
 
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - 必须包含「风险与门禁计划」章节：说明改了什么、影响范围、如何验证、回滚方式
+    - 一次变更只解决一个关注点，禁止把多个无关改动塞进一个 proposal
+  tasks:
+    - 每个任务拆分到可在一次会话内完成（最多 2 小时）
+    - 涉及禁区文件（门禁脚本/EVOLUTION.md）的任务必须标注「需人工双重 review」
+

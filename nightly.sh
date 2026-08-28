@@ -17,7 +17,8 @@ fi
 # Resolve absolute path
 PROJECT_DIR="$(readlink -f "$PROJECT_DIR")"
 
-LOG_DIR="/var/log"
+# Log directory: overridable (default /var/log) so non-root / test runs can use a writable path.
+LOG_DIR="${NIGHTSHIFT_LOG_DIR:-/var/log}"
 LOG_FILE="$LOG_DIR/nightshift-$(date +%Y%m%d-%H%M%S).log"
 NIGHTSHIFT_FRAMEWORK="$(dirname "$(readlink -f "$0")")"
 LOCK_FILE="$PROJECT_DIR/.nightshift/session.lock"

@@ -1009,3 +1009,62 @@ git reset --hard nightshift-rollback-<timestamp>
 # === 日志 ===
 tail -f /var/log/nightshift/*.log
 ```
+
+---
+
+## 14. 自主进化（门禁式）
+
+Nightshift 允许在**受控、可回滚、有人工把关**的流程中进化自身。完整规则见框架根的
+`EVOLUTION.md`（进化宪法），这里给人类侧的操作手册。
+
+### 14.1 能进化什么 / 禁区
+
+- **可进化**：`prompts/`、脚本（nightly.sh / daemon / CLI / init）、`agents/`、`templates/`、skill。
+- **禁区（需人工发起 + 双重 review）**：门禁脚本（ci.yml / smoke.sh / trial.sh / .shellcheckrc）、`EVOLUTION.md` 自身。
+
+### 14.2 发起一次进化
+
+```bash
+cd /path/to/nightshift                # framework 仓库，不是项目仓库
+git checkout -b evolve/<name>         # ① 隔离
+openspec new change "<name>"          # 生成 proposal/design/tasks（含风险与门禁计划）
+# ... agent 在分支上实施（或用 /opsx-apply）...
+bash tests/smoke.sh && bash tests/trial.sh   # ② 本地自检（自动验证）
+git push origin evolve/<name>
+```
+
+### 14.3 审阅与批准（③ 人工审批）
+
+1. 看 agent 产出的 review 摘要（改动清单 + 验证结果 + 风险）。
+2. CI 四道自动验证必须全绿。
+3. 确认无误后合入：
+
+```bash
+git checkout main
+git merge --no-ff evolve/<name> -m "evolve: <name>"
+git tag evolve-$(date +%F)-<name>     # ④ 回滚点
+git push origin main --tags
+```
+
+### 14.4 回滚一次进化
+
+```bash
+git revert <merge-commit>             # 撤销合入，保留历史
+# 或
+git reset --hard <上一 tag>           # 硬回滚（慎用）
+```
+
+### 14.5 部署同步
+
+合入 `main` 后，在生产服务器同步：
+
+```bash
+cd /opt/nightshift && git pull origin main
+```
+
+> 部署副本永远通过 git 更新，不要直接在 `/opt/nightshift/` 手工改文件。
+
+### 14.6 门禁脚本本身要改怎么办
+
+禁区文件（ci.yml / smoke.sh / trial.sh / .shellcheckrc / EVOLUTION.md）的变更**不由 agent
+发起**：由人工直接修改 + 提交，且需第二人 review。这是防止「检查进化的进化」被改坏。
