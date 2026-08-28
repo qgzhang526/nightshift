@@ -17,7 +17,7 @@ fail() { FAIL=$((FAIL+1)); printf 'FAIL - %s\n' "$1"; }
 
 assert_contains() {
     local desc="$1" haystack="$2" needle="$3"
-    if printf '%s' "$haystack" | grep -q "$needle"; then
+    if printf '%s' "$haystack" | grep -q -e "$needle"; then
         ok "$desc"
     else
         fail "$desc"
@@ -51,6 +51,29 @@ assert_contains "decisions reaches decisions branch" "$out" '无决策日志'
 
 out=$(bash "$NS" rollback "$FAKE_DIR" --tag not-a-tag 2>&1)
 assert_contains "rollback reaches rollback branch" "$out" "tag 'not-a-tag' 不存在"
+
+# 4. agent adapters (opencode / claude): interface + command assembly
+FAKE_BIN=$(mktemp -d)
+printf '#!/bin/bash\necho "ARGS: $*"\n' > "$FAKE_BIN/opencode"
+printf '#!/bin/bash\necho "ARGS: $*"\n' > "$FAKE_BIN/claude"
+chmod +x "$FAKE_BIN/opencode" "$FAKE_BIN/claude"
+export PATH="$FAKE_BIN:$PATH"
+
+# shellcheck disable=SC1091
+source "$NS_DIR/agents/opencode.sh"
+[ "$(agent_name)" = "opencode" ] && ok "opencode agent_name" || fail "opencode agent_name"
+[ "$(agent_subagent_tool)" = "task" ]     && ok "opencode sub-agent tool" || fail "opencode sub-agent tool"
+out=$(agent_run "hello" "$FAKE_BIN" "my-model" "" 2>&1)
+assert_contains "opencode agent_run assembles command" "$out" 'run hello --dir'
+
+# shellcheck disable=SC1091
+source "$NS_DIR/agents/claude.sh"
+[ "$(agent_name)" = "claude" ] && ok "claude agent_name" || fail "claude agent_name"
+[ "$(agent_subagent_tool)" = "Task" ]  && ok "claude sub-agent tool" || fail "claude sub-agent tool"
+out=$(agent_run "hello" "$FAKE_BIN" "my-model" "" 2>&1)
+assert_contains "claude agent_run assembles command" "$out" '-p hello --dangerously-skip-permissions --model my-model'
+
+rm -rf "$FAKE_BIN"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

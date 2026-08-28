@@ -136,10 +136,24 @@ read_task_state() {
     TASKS_COMPLETED=$(printf '%s' "$todo" | grep -cE '^\s*- \[[xX]\]' || true)
 }
 
+# ---- Agent resolution ----
+resolve_agent() {
+    AGENT_CFG=$(grep -E '^AGENT=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^AGENT=//' | tr -d '"' || echo "")
+    AGENT="${NIGHTSHIFT_AGENT:-${AGENT_CFG:-opencode}}"
+    AGENT_ADAPTER="$NIGHTSHIFT_FRAMEWORK/agents/$AGENT.sh"
+    if [ ! -f "$AGENT_ADAPTER" ]; then
+        log "FATAL: Unknown agent '$AGENT'. No adapter at $AGENT_ADAPTER."
+        exit 1
+    fi
+    # shellcheck source=/dev/null
+    source "$AGENT_ADAPTER"
+    log "Agent adapter loaded: $AGENT"
+}
+
 # ---- Pre-flight checks ----
 run_preflight() {
-    if ! command -v opencode &>/dev/null; then
-        log "FATAL: opencode not found in PATH."
+    if ! agent_check; then
+        log "FATAL: $AGENT not found in PATH."
         exit 1
     fi
     if ! command -v git &>/dev/null; then
@@ -290,7 +304,7 @@ process_commands() {
     done < <(ls -1t "$cmd_dir"/cmd-*.json 2>/dev/null; true)
 }
 
-# ---- OpenCode invocation ----
+# ---- Agent invocation ----
 call_opencode() {
     local quality_due="${1:-false}"
     local prompt_text
@@ -304,6 +318,8 @@ $prompt_text
 
 You are running in daemon mode. For detailed instructions, see the `## DAEMON MODE` section in your main prompt — this block only provides session-specific values.
 
+- **Agent:** $AGENT
+- **Sub-agent tool:** \`$(agent_subagent_tool)\`
 - **Mode:** $DAEMON_MODE
 - **Quality check due:** $quality_due
 - **Stop new tasks:** $STOP_NEW_TASKS
@@ -315,10 +331,10 @@ You are running in daemon mode. For detailed instructions, see the `## DAEMON MO
 PROMPT
 )
 
-    log "Calling opencode..."
+    log "Calling $AGENT..."
 
     set +e
-    opencode run "$full_prompt" --dir "$PROJECT_DIR" 2>&1 | tee -a "$DAEMON_LOG"
+    agent_run "$full_prompt" "$PROJECT_DIR" "" "" 2>&1 | tee -a "$DAEMON_LOG"
     local exit_code=${PIPESTATUS[0]}
     set -e
 
@@ -415,8 +431,9 @@ log "Project: $PROJECT_DIR"
 log "Mode: $DAEMON_MODE"
 log "Time budget: ${TIME_BUDGET_MINUTES:-none}"
 
-run_preflight
 load_config
+resolve_agent
+run_preflight
 acquire_lock
 crash_recovery
 create_session_branch
@@ -477,16 +494,16 @@ while true; do
         log "Quality check triggered (${TASKS_SINCE_QUALITY} tasks since last check, interval=$QUALITY_INTERVAL)"
     fi
 
-    log "--- Invoking opencode (quality=$QUALITY_DUE) ---"
+    log "--- Invoking $AGENT (quality=$QUALITY_DUE) ---"
     call_opencode "$QUALITY_DUE" || {
-        log "ERROR: opencode exited with non-zero code. Retrying once..."
+        log "ERROR: $AGENT exited with non-zero code. Retrying once..."
         sleep 5
         call_opencode "$QUALITY_DUE" || {
             ERRORS=$((ERRORS + 1))
             log "ERROR: Retry failed. Recording error and continuing."
             DEC_FILE="$PROJECT_DIR/.nightshift/decisions/dec-$(date +%Y%m%d%H%M%S).json"
             cat > "$DEC_FILE" <<DECEOF
-{"id":"dec-$(date +%Y%m%d%H%M%S)","type":"error","summary":"opencode 调用连续两次失败","detail":"Daemon PID=$$, iteration with quality=$QUALITY_DUE","timestamp":"$(date -u +%FT%TZ)"}
+{"id":"dec-$(date +%Y%m%d%H%M%S)","type":"error","summary":"$AGENT 调用连续两次失败","detail":"Daemon PID=$$, iteration with quality=$QUALITY_DUE","timestamp":"$(date -u +%FT%TZ)"}
 DECEOF
         }
     }

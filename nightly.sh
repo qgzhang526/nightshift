@@ -89,6 +89,7 @@ if [ -f "$PROJECT_DIR/.nightshift/config" ]; then
     NIGHTSHIFT_NOTIFY_WEBHOOK=$(grep -E '^NIGHTSHIFT_NOTIFY_WEBHOOK=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^NIGHTSHIFT_NOTIFY_WEBHOOK=//' | tr -d '"' || echo "")
     NIGHTSHIFT_NOTIFY_FAILURE_ONLY=$(grep -E '^NIGHTSHIFT_NOTIFY_FAILURE_ONLY=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^NIGHTSHIFT_NOTIFY_FAILURE_ONLY=//' | tr -d '"' || echo "")
     LOCK_TIMEOUT_MINUTES_CFG=$(grep -E '^LOCK_TIMEOUT_MINUTES=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^LOCK_TIMEOUT_MINUTES=//' | tr -d '"' || echo "")
+    AGENT_CFG=$(grep -E '^AGENT=' "$PROJECT_DIR/.nightshift/config" 2>/dev/null | head -1 | sed 's/^AGENT=//' | tr -d '"' || echo "")
     [ -n "$NIGHTSHIFT_NOTIFY_WEBHOOK" ] && log "Config: NOTIFY_WEBHOOK loaded"
     [ -n "$LOCK_TIMEOUT_MINUTES_CFG" ] && log "Config: LOCK_TIMEOUT_MINUTES=$LOCK_TIMEOUT_MINUTES_CFG"
     log "Loaded .nightshift/config"
@@ -98,6 +99,17 @@ fi
 NOTIFY_WEBHOOK="${NIGHTSHIFT_NOTIFY_WEBHOOK:-}"
 NOTIFY_FAILURE_ONLY="${NIGHTSHIFT_NOTIFY_FAILURE_ONLY:-true}"
 LOCK_TIMEOUT_MINUTES="${LOCK_TIMEOUT_MINUTES_CFG:-600}"
+
+# ---- Resolve and load the agent adapter (opencode / claude / ...) ----
+AGENT="${NIGHTSHIFT_AGENT:-${AGENT_CFG:-opencode}}"
+AGENT_ADAPTER="$NIGHTSHIFT_FRAMEWORK/agents/$AGENT.sh"
+if [ ! -f "$AGENT_ADAPTER" ]; then
+    log "FATAL: Unknown agent '$AGENT'. No adapter at $AGENT_ADAPTER."
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "$AGENT_ADAPTER"
+log "Agent adapter loaded: $AGENT"
 
 # ---- Step 1: Acquire exclusive lock (prevent concurrent runs) ----
 mkdir -p "$PROJECT_DIR/.nightshift"
@@ -197,10 +209,10 @@ log "Running pre-flight environment checks..."
 PREFLIGHT_OK=true
 PREFLIGHT_ISSUES=""
 
-# 4a. Check opencode is available
-if ! command -v opencode &>/dev/null; then
-    log "FATAL: opencode not found in PATH."
-    PREFLIGHT_ISSUES="${PREFLIGHT_ISSUES}opencode 未安装; "
+# 4a. Check the configured agent is available
+if ! agent_check; then
+    log "FATAL: $AGENT not found in PATH."
+    PREFLIGHT_ISSUES="${PREFLIGHT_ISSUES}$AGENT 未安装; "
     PREFLIGHT_OK=false
 fi
 
@@ -335,10 +347,10 @@ if [ "$PREFLIGHT_OK" = true ]; then
     log "Pre-flight checks passed."
 else
     log "Pre-flight checks found issues: $PREFLIGHT_ISSUES"
-    log "Proceeding anyway — opencode will handle failures in-session."
+    log "Proceeding anyway — $AGENT will handle failures in-session."
 fi
 
-# ---- Step 5: Build the opencode prompt ----
+# ---- Step 5: Build the agent prompt ----
 MAIN_PROMPT=$(cat "$NIGHTSHIFT_FRAMEWORK/prompts/main-session.md")
 
 # Replace duration placeholder
@@ -364,6 +376,8 @@ $MAIN_PROMPT
 - Project directory: $PROJECT_DIR
 - Nightshift framework path: $NIGHTSHIFT_FRAMEWORK
 - Rollback tag: ${ROLLBACK_TAG:-none}
+- Agent: $AGENT
+- Sub-agent tool: `$(agent_subagent_tool)`
 
 ## SESSION-SPECIFIC INSTRUCTIONS
 Today is a new session. Follow the WORKFLOW described above starting from Phase 1 (STARTUP SEQUENCE).
@@ -380,44 +394,32 @@ Do NOT ask me questions. Work autonomously and document decisions in the daily r
 PROMPT
 )
 
-# ---- Step 6: Launch opencode with timeout ----
-log "Launching opencode (session: $SESSION_ID, branch: $SESSION_BRANCH)..."
+# ---- Step 6: Launch the agent with timeout ----
+log "Launching $AGENT (session: $SESSION_ID, branch: $SESSION_BRANCH)..."
 
 cd "$PROJECT_DIR"
-
-# Build model argument as array (safe for spaces in model names)
-MODEL_ARGS=()
-if [ -n "$MODEL" ]; then
-    MODEL_ARGS=(--model "$MODEL")
-fi
 
 # Calculate timeout: duration + 15 min grace period, converted to seconds
 TIMEOUT_SECONDS=$(( DURATION_MINUTES * 60 + 900 ))
 
 log "Timeout set to ${TIMEOUT_SECONDS}s (duration + 15min grace)"
 
-# Run opencode with timeout
-# Permissions are controlled by opencode.jsonc in the project directory.
-# --dangerously-skip-permissions is NOT used: opencode is restricted to the project directory.
+# Run the configured agent; permissions are handled by the agent adapter.
 set +e
-timeout "${TIMEOUT_SECONDS}s" \
-    opencode run "$FULL_PROMPT" \
-    --dir "$PROJECT_DIR" \
-    "${MODEL_ARGS[@]}" \
-    2>&1 | tee -a "$LOG_FILE"
+agent_run "$FULL_PROMPT" "$PROJECT_DIR" "$MODEL" "$TIMEOUT_SECONDS" 2>&1 | tee -a "$LOG_FILE"
 
 EXIT_CODE=${PIPESTATUS[0]}
 set -e
 
 # Distinguish timeout from other failures
 if [ "$EXIT_CODE" -eq 124 ]; then
-    log "WARNING: opencode was terminated by timeout (${TIMEOUT_SECONDS}s)."
-    notify "Nightshift 超时" "opencode 超时被终止 (${TIMEOUT_SECONDS}s)" "warning"
+    log "WARNING: $AGENT was terminated by timeout (${TIMEOUT_SECONDS}s)."
+    notify "Nightshift 超时" "$AGENT 超时被终止 (${TIMEOUT_SECONDS}s)" "warning"
 elif [ "$EXIT_CODE" -ne 0 ]; then
-    log "ERROR: opencode exited with code: $EXIT_CODE"
-    notify "Nightshift 异常退出" "opencode 退出码: $EXIT_CODE" "failure"
+    log "ERROR: $AGENT exited with code: $EXIT_CODE"
+    notify "Nightshift 异常退出" "$AGENT 退出码: $EXIT_CODE" "failure"
 else
-    log "opencode exited normally."
+    log "$AGENT exited normally."
 fi
 
 # ---- Step 7: Post-session checks ----
@@ -492,7 +494,7 @@ if [ -d "$PROJECT_DIR/.git" ]; then
         fi
     fi
 else
-    log "Note: Session branch ${SESSION_BRANCH} not found (opencode may have already merged and deleted it)."
+    log "Note: Session branch ${SESSION_BRANCH} not found ($AGENT may have already merged and deleted it)."
     fi
 
     # Push to remote (try regardless of who merged — agent or nightly.sh)

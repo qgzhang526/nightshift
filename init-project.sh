@@ -115,6 +115,8 @@ migrate_from() {
     # ---- 4. Generate .nightshift/config ----
     cat > "$PROJECT_DIR/.nightshift/config" <<'CONFIGEOF'
 # Nightshift runtime configuration
+# AI 编码代理：opencode | claude（需在 agents/ 目录有对应适配脚本）
+AGENT=opencode
 NIGHTSHIFT_NOTIFY_WEBHOOK=""
 NIGHTSHIFT_NOTIFY_FAILURE_ONLY="true"
 LOCK_TIMEOUT_MINUTES=600
@@ -352,6 +354,12 @@ if [ ! -f "opencode.jsonc" ]; then
     echo "opencode.jsonc created."
 fi
 
+# Copy Claude Code project memory (harmless if unused; needed when AGENT=claude)
+if [ ! -f "CLAUDE.md" ]; then
+    cp "$NIGHTSHIFT_FRAMEWORK/templates/CLAUDE.md" ./CLAUDE.md 2>/dev/null || true
+    echo "CLAUDE.md created."
+fi
+
 # Copy prompts to project's .nightshift/ for opencode runtime access
 mkdir -p .nightshift/prompts
 cp "$NIGHTSHIFT_FRAMEWORK/prompts/main-session.md" ./.nightshift/prompts/main-session.md 2>/dev/null || true
@@ -380,6 +388,10 @@ done
 cat > .nightshift/config <<'CONFIG'
 # Nightshift runtime configuration
 # This file is gitignored — safe to put URLs and tokens here.
+
+# AI 编码代理：opencode | claude（需在 agents/ 目录有对应适配脚本）
+# 也可用环境变量 NIGHTSHIFT_AGENT 全局覆盖
+AGENT=opencode
 
 # Notification settings (optional)
 # Set NIGHTSHIFT_NOTIFY_WEBHOOK to receive session completion/failure notifications
