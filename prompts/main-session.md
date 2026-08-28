@@ -821,12 +821,13 @@ framework files inline during a normal project session.
 
 ### How to evolve (only when the human has given the go-ahead)
 
-1. Work in the **framework repo** (not the project repo), on a branch `evolve/<name>`.
-2. Create an OpenSpec change describing the evolution (`openspec new change "<name>"`),
-   with a "风险与门禁计划" section.
-3. Implement on the branch, one concern per evolution.
-4. Self-verify: `bash -n` on changed scripts, `bash tests/smoke.sh`, `bash tests/trial.sh`.
-5. Produce a review summary (changed files + verification results + risk) and STOP.
+1. Work in the **framework repo** (not the project repo).
+2. Run `./evolve.sh propose <name>` — creates the `evolve/<name>` branch and an
+   OpenSpec change skeleton (proposal + tasks, with a "风险与门禁计划" section).
+3. Implement on the branch, one concern per evolution. If absorbing an external skill,
+   use `tools/import-skill.sh <src> <name>` first (it runs a risk scan).
+4. Self-verify: `./evolve.sh verify <name>` (runs bash -n + shellcheck + smoke + trial).
+5. Submit: `./evolve.sh submit <name>` (generates review.md + commits) and STOP.
 6. The human approves the merge; you must NOT merge to main yourself.
 
 ### Hard boundaries (never violate)

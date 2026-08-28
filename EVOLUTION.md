@@ -42,15 +42,40 @@
 - 一次进化只改**一个关注点**（一个 prompt 改进 / 一个脚本 bug / 一个 skill 导入）。
 - 提交信息沿用 daemon 三字段格式：`Decision` / `Files` / `Next`。
 
-## 五、外部 skill 吸收流程
+## 五、进化工具（evolve.sh）
+
+进化工作流由 `evolve.sh` 封装，降低手工拼命令出错率：
+
+```bash
+./evolve.sh propose <name>   # ① 建 evolve/<name> 分支 + OpenSpec change 骨架
+./evolve.sh verify  <name>   # ② 跑自动验证（bash -n/shellcheck/smoke/trial）
+./evolve.sh submit  <name>   # ③ 生成 review.md + 提交 + 提示人工 approve
+./evolve.sh status  <name>   # 查看进度
+./evolve.sh rollback         # 查看回滚 tag 与撤销指引
+```
+
+`verify` 内部强校验：四项验证全绿才算通过（本地缺 flock/timeout 时 trial 跳过，以 CI 为准）。
+
+## 六、外部 skill 吸收流程
 
 当从外部（如 superpowers）吸收一个能力时：
 
-1. 在 OpenSpec change 里写清「来源 + 用途 + 改写点」。
-2. 将外部 skill 改写为 Nightshift 的 SKILL.md 格式（`.opencode/skills/<name>/SKILL.md`），
-   **移除**外部 skill 中的不可信指令/网络依赖/绝对路径。
-3. 改写后的内容走正常四道门禁。
-4. 人工审阅改写后的 skill 内容后再合入（防 prompt 注入）。
+1. 用 `tools/import-skill.sh <src> <name>` 导入到 `.opencode/skills/<name>/SKILL.md`，
+   脚本会自动做风险扫描（网络/URL、危险命令、绝对路径）——**只告警，不自动删除**。
+2. 人工通读导入后的 SKILL.md，**移除**不可信指令/网络依赖/绝对路径（防 prompt 注入）。
+3. 在 OpenSpec change 里写清「来源 + 用途 + 改写点」。
+4. 走 `evolve.sh verify` + `submit` 的常规四道门禁，人工 approve 后合入。
+
+## 七、部署同步
+
+进化合入 `main` 后，部署副本需同步：
+
+```bash
+# 在生产服务器上
+cd /opt/nightshift && git pull origin main
+```
+
+部署副本永远通过 git 更新，**不要**直接在 `/opt/nightshift/` 手工改文件。
 
 ## 六、部署同步
 

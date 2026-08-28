@@ -1022,15 +1022,30 @@ Nightshift 允许在**受控、可回滚、有人工把关**的流程中进化�
 - **可进化**：`prompts/`、脚本（nightly.sh / daemon / CLI / init）、`agents/`、`templates/`、skill。
 - **禁区（需人工发起 + 双重 review）**：门禁脚本（ci.yml / smoke.sh / trial.sh / .shellcheckrc）、`EVOLUTION.md` 自身。
 
-### 14.2 发起一次进化
+### 14.2 发起一次进化（用 evolve.sh）
+
+进化流程已封装成 `evolve.sh`，在框架仓库内执行：
 
 ```bash
 cd /path/to/nightshift                # framework 仓库，不是项目仓库
-git checkout -b evolve/<name>         # ① 隔离
-openspec new change "<name>"          # 生成 proposal/design/tasks（含风险与门禁计划）
-# ... agent 在分支上实施（或用 /opsx-apply）...
-bash tests/smoke.sh && bash tests/trial.sh   # ② 本地自检（自动验证）
+./evolve.sh propose <name>            # ① 建 evolve/<name> 分支 + OpenSpec change 骨架
+# ... agent 在分支上实施改动 ...
+./evolve.sh verify <name>             # ② 自动验证（bash -n + shellcheck + smoke + trial）
+./evolve.sh submit <name>             # ③ 生成 review.md + 提交
 git push origin evolve/<name>
+```
+
+> 手工流程等价命令（不用 evolve.sh 时）：
+> `git checkout -b evolve/<name>` → 改文件 → `bash tests/smoke.sh && bash tests/trial.sh` → `git push`。
+
+### 14.2b 导入外部 skill
+
+从外部（如 superpowers）吸收能力时，用导入脚本 + 风险扫描：
+
+```bash
+./tools/import-skill.sh /path/to/external-skill my-skill
+# 脚本会复制到 .opencode/skills/my-skill/SKILL.md，并扫描网络/URL、危险命令、绝对路径
+# ⚠ 只告警不删除，务必人工通读确认无注入后再合入
 ```
 
 ### 14.3 审阅与批准（③ 人工审批）

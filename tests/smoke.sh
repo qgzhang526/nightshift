@@ -75,5 +75,13 @@ assert_contains "claude agent_run assembles command" "$out" '-p hello --dangerou
 
 rm -rf "$FAKE_BIN"
 
+# 5. evolve.sh + import-skill.sh usage dispatch
+EV="$NS_DIR/evolve.sh"
+out=$(bash "$EV" 2>&1);       assert_contains "evolve.sh no args prints usage" "$out" 'Usage:'
+out=$(bash "$EV" --help 2>&1); assert_contains "evolve.sh --help prints usage" "$out" 'Usage:'
+
+IMPORT="$NS_DIR/tools/import-skill.sh"
+out=$(bash "$IMPORT" 2>&1); assert_contains "import-skill.sh no args prints usage" "$out" '用法:'
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
